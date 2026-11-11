@@ -150,6 +150,8 @@ const FULL_NAV: NavEntry[] = [
       { to: '/payroll/timesheets', label: 'Timesheets', icon: Clock },
       { to: '/payroll/addons', label: 'Add-ons', icon: Wallet },
       { to: '/payroll/coach-attendance', label: 'Coach Attendance', icon: ClipboardCheck },
+      // Legacy "Attendance → Private Hrs" (TimeSheetPayrollHrs): hours only, no rates.
+      { to: '/payroll/hours', label: 'Private Hrs', icon: Clock },
     ],
   },
   {

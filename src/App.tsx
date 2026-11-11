@@ -253,6 +253,7 @@ export default function App() {
           <Route path="/payroll/timesheets" element={<TimesheetsPage />} />
           <Route path="/payroll/timesheets/:id" element={<TimesheetForm />} />
           <Route path="/payroll/sheet/:timesheetId" element={<PayrollSheetPage />} />
+          <Route path="/payroll/hours" element={<PayrollHoursPage />} />
           <Route path="/payroll/hours/:timesheetId" element={<PayrollHoursPage />} />
           <Route path="/payroll/addons" element={<AddonsListPage />} />
           <Route path="/payroll/addons/:id" element={<AddonFormPage />} />

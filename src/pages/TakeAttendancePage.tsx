@@ -423,7 +423,7 @@ export function TakeAttendancePage() {
                       {locations.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
                     </select>
                     <Link
-                      to={`/payments/new?studentId=${num(r, 'StudentId')}&studentName=${encodeURIComponent(str(r, 'StudentFullName'))}`}
+                      to={`/payments/new?studentId=${num(r, 'StudentId')}&studentName=${encodeURIComponent(str(r, 'StudentFullName'))}${num(r, 'SessionSemesterId') ? `&semesterId=${num(r, 'SessionSemesterId')}&locationId=${num(r, 'SessionLocationId')}` : ''}`}
                       target="_blank"
                       className="shrink-0 inline-flex items-center gap-1 text-xs font-semibold text-[#1e5c97] hover:underline"
                       title="Add Payment"

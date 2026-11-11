@@ -9,7 +9,7 @@ import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { Loader2, Save, ArrowLeft, AlertCircle } from 'lucide-react';
 import { apiRequest, getStoredUser } from '../api/portalApi';
-import { canGoBack } from '../lib/history';
+import { closeOrGo } from '../lib/history';
 import { useUrlParam } from '../lib/urlState';
 import { PageHero } from '../components/PageHero';
 import { toast } from '../components/Toast';
@@ -33,6 +33,8 @@ export function PayrollHoursPage() {
   const navigate = useNavigate();
   const user = getStoredUser();
   const canSave = user?.userType?.toLowerCase() !== 'guest' && user?.canSave !== false;
+  // Legacy TimeSheetPayrollHrs: SuperUsers get the page too, locked to their own location.
+  const isSiteMaster = (user?.userType || '').toLowerCase() === 'sitemaster';
 
   const [rows, setRows] = useState<Row[]>([]);
   const [locations, setLocations] = useState<{ value: number; label: string }[]>([]);
@@ -52,14 +54,20 @@ export function PayrollHoursPage() {
       .catch(() => {});
     // Timesheet switcher (newest first), like the legacy ddlTimeSheets.
     apiRequest<Row[]>('/api/portal/payroll/timesheets')
-      .then((ts) => setTimesheets(ts.map((t) => ({
-        id: Number(t.TimesheetID),
-        label: String(t.TimesheetTitle ?? `${t.TimesheetYr}/${String(t.TimesheetMonth).padStart(2, '0')}`),
-      }))))
+      .then((ts) => {
+        const list = ts.map((t) => ({
+          id: Number(t.TimesheetID),
+          label: String(t.TimesheetTitle ?? `${t.TimesheetYr}/${String(t.TimesheetMonth).padStart(2, '0')}`),
+        }));
+        setTimesheets(list);
+        // /payroll/hours without a timesheet (the "Private Hrs" menu item): open the newest.
+        if (!tsId && list.length) navigate(`/payroll/hours/${list[0].id}`, { replace: true });
+      })
       .catch(() => {});
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- once, on mount
 
   function load() {
+    if (!tsId) { setLoading(false); return; }   // waiting for the newest timesheet
     setLoading(true);
     setError('');
     const q = new URLSearchParams({ timesheetId: String(tsId) });
@@ -111,7 +119,7 @@ export function PayrollHoursPage() {
         right={
           <div className="flex items-center gap-2">
             <button
-              onClick={() => (canGoBack() ? navigate(-1) : navigate('/payroll/timesheets'))}
+              onClick={() => closeOrGo(navigate, isSiteMaster ? '/payroll/timesheets' : '/')}
               className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#1e5c97] hover:bg-slate-50"
             >
               <ArrowLeft className="size-3.5" /> Timesheets
@@ -147,9 +155,11 @@ export function PayrollHoursPage() {
           <select
             value={locationId}
             onChange={(e) => setLocationId(Number(e.target.value))}
-            className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-600 focus:outline-none focus:ring-2 focus:ring-[#1e5c97]/40"
+            disabled={!isSiteMaster}
+            title={isSiteMaster ? undefined : 'Only a SiteMaster can change the location'}
+            className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-600 focus:outline-none focus:ring-2 focus:ring-[#1e5c97]/40 disabled:bg-slate-50"
           >
-            <option value={0}>All locations</option>
+            {isSiteMaster && <option value={0}>All locations</option>}
             {locations.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
           </select>
         </label>
