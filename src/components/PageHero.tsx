@@ -3,6 +3,10 @@
 // old photo banner cost. `slide` and `compact` are accepted but unused, call
 // sites still pass them and there is no image to pick or height to vary.
 
+import { useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
+import { setTabTitle } from '../lib/pageTitle';
+
 export function PageHero({ title, subtitle, right }: {
   title: string;
   subtitle?: string;
@@ -10,6 +14,8 @@ export function PageHero({ title, subtitle, right }: {
   right?: React.ReactNode;
   compact?: boolean;
 }) {
+  const { pathname } = useLocation();
+  useEffect(() => { setTabTitle(pathname, title); }, [pathname, title]);
   return (
     <div className="hero-in flex items-center justify-between gap-3 flex-wrap mb-4 pb-2.5 border-b border-slate-200">
       <div className="flex items-baseline gap-2 min-w-0">

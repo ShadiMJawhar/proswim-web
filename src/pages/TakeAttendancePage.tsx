@@ -27,7 +27,6 @@ import { DateInput } from '../components/DateInput';
 import { fmtDate as toDMY } from '../lib/dates';
 import { PageHero } from '../components/PageHero';
 import { SmartBack } from '../components/SmartBack';
-import { isoToday } from '../lib/groupClasses';
 
 type Row = Record<string, unknown>;
 type Opt = { value: number; label: string };
@@ -524,40 +523,48 @@ export function ClassLatestAttendanceRedirect() {
 // Also opened from the Attendance Details report, whose rows carry the same
 // keys (AttendanceId, AttendanceMakeUpSessionID, MakeUpDate, ClassName,
 // SessionDate, StudentFullName).
+// Simplified (user, 2026-11-12): one list of the semester's sessions, a week
+// back to three weeks ahead, grouped by day; clicking a session assigns it at
+// once (no date box, no Save button). "Other date" lists one more day.
+const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const isoOf = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const shiftDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+const dayLabel = (iso: string) => {
+  const d = new Date(iso + 'T00:00:00');
+  return `${DOW[d.getDay()]} ${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+};
+
 export function MakeupModal({ row, onClose, onAssigned }: {
   row: Row; onClose: () => void; onAssigned: () => void;
 }) {
   const attendanceId = num(row, 'AttendanceId');
   const current = num(row, 'AttendanceMakeUpSessionID');
-  const [date, setDate] = useState(() => toIso(row.MakeUpDate) || isoToday());
+  const today = isoOf(new Date());
+  const [otherDate, setOtherDate] = useState('');
   const [sessions, setSessions] = useState<Row[]>([]);
-  const [picked, setPicked] = useState(current);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!date) { setSessions([]); return; }
     setLoading(true);
     setError('');
-    apiRequest<Row[]>(`/api/portal/attendance/makeup-sessions?date=${date}&attendanceId=${attendanceId}`)
-      .then((s) => {
-        setSessions(s);
-        // A date change rebinds the list (legacy keeps "Not Selected" unless
-        // the current make-up session is in it).
-        setPicked((p) => (s.some((x) => num(x, 'SessionId') === p) ? p : 0));
-      })
+    const range = otherDate
+      ? `date=${otherDate}`
+      : `from=${isoOf(shiftDays(new Date(), -7))}&to=${isoOf(shiftDays(new Date(), 21))}`;
+    apiRequest<Row[]>(`/api/portal/attendance/makeup-sessions?${range}&attendanceId=${attendanceId}`)
+      .then(setSessions)
       .catch((e) => setError(e instanceof Error ? e.message : 'Could not load sessions.'))
       .finally(() => setLoading(false));
-  }, [date, attendanceId]);
+  }, [attendanceId, otherDate]);
 
-  async function saveChanges() {
+  async function assign(sessionId: number) {
     setBusy(true);
     setError('');
     try {
       await apiRequest('/api/portal/attendance/makeup', {
         method: 'POST',
-        body: JSON.stringify({ attendanceId, makeupSessionId: picked }),
+        body: JSON.stringify({ attendanceId, makeupSessionId: sessionId }),
       });
       onAssigned();
     } catch (e) {
@@ -566,43 +573,75 @@ export function MakeupModal({ row, onClose, onAssigned }: {
     }
   }
 
-  const original = `${str(row, 'ClassName')}${row.SessionDate ? ` ON ${toDMY(row.SessionDate, '')}` : ''}`;
+  const days = useMemo(() => {
+    const m = new Map<string, Row[]>();
+    for (const s0 of sessions) {
+      const k = toIso(s0.SessionDate);
+      if (!k) continue;
+      if (!m.has(k)) m.set(k, []);
+      m.get(k)!.push(s0);
+    }
+    return [...m.entries()].sort(([a], [b]) => a.localeCompare(b));
+  }, [sessions]);
+
+  const original = `${str(row, 'ClassName')}${row.SessionDate ? ` on ${toDMY(row.SessionDate, '')}` : ''}`;
+  const currentLabel = current ? (str(row, 'MakeupInfo') || `session #${current}`) : '';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
-      <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg p-5" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="text-base font-bold text-slate-800">Make-up</h3>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-600"><X className="size-5" /></button>
+      <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg p-5 flex flex-col max-h-[85vh]" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-start justify-between gap-3 mb-2">
+          <div className="min-w-0">
+            <h3 className="text-base font-bold text-slate-800">Make-up · {str(row, 'StudentFullName')}</h3>
+            <p className="text-xs text-slate-500 truncate">Missed: {original}</p>
+            {currentLabel && <p className="text-xs text-lime-800">Current make-up: {currentLabel}</p>}
+          </div>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-600" title="Close"><X className="size-5" /></button>
         </div>
-        <dl className="grid grid-cols-[8rem_1fr] gap-y-2 text-sm mb-3">
-          <dt className="text-slate-500">Student</dt><dd className="font-semibold text-slate-800">{str(row, 'StudentFullName')}</dd>
-          <dt className="text-slate-500">MakeUp For</dt><dd className="text-slate-700">{original}</dd>
-          <dt className="text-slate-500 self-center">MakeUp Date</dt>
-          <dd>
-            <DateInput value={date} onChange={(e) => setDate(e.target.value)}
-              className="rounded-lg border border-slate-200 px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#1e5c97]/40" />
-          </dd>
-          <dt className="text-slate-500 self-center">MakeUp Session</dt>
-          <dd>
-            {loading ? <Loader2 className="size-5 text-[#1e5c97] animate-spin" /> : (
-              <select value={picked} onChange={(e) => setPicked(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm">
-                <option value={0}>Not Selected</option>
-                {sessions.map((s) => (
-                  <option key={num(s, 'SessionId')} value={num(s, 'SessionId')}>{str(s, 'SessionDesc') || str(s, 'ClassName')}</option>
-                ))}
-              </select>
+        <p className="text-xs text-slate-500 mb-2">Click the session the student will attend instead (same semester, last week to three weeks ahead).</p>
+        <div className="overflow-y-auto -mx-1 px-1 border-y border-slate-100 py-2 min-h-24">
+          {loading ? (
+            <div className="flex justify-center py-6"><Loader2 className="size-6 text-[#1e5c97] animate-spin" /></div>
+          ) : days.length === 0 ? (
+            <p className="text-sm text-slate-400 py-4 text-center">No sessions in this period.</p>
+          ) : days.map(([day, list]) => (
+            <div key={day} className="mb-2">
+              <p className={`text-[11px] font-bold uppercase tracking-wide mb-1 ${day === today ? 'text-[#1e5c97]' : 'text-slate-400'}`}>
+                {dayLabel(day)}{day === today ? ' · today' : ''}
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                {list.map((s0) => {
+                  const id = num(s0, 'SessionId');
+                  const isCur = id === current;
+                  return (
+                    <button key={id} type="button" disabled={busy} onClick={() => assign(id)} title="Assign this session as the make-up"
+                      className={`text-left rounded-lg border px-2.5 py-1.5 text-sm disabled:opacity-60 ${isCur ? 'border-lime-400 bg-lime-50 text-lime-900' : 'border-slate-200 hover:border-[#1e5c97]/40 hover:bg-[#e8f0f8]'}`}>
+                      {str(s0, 'ClassName')}
+                      {num(s0, 'Registered') > 0 && <span className="ml-1 text-[11px] text-slate-400">{num(s0, 'Registered')} reg.</span>}
+                      {isCur && <span className="ml-1 text-[11px] font-semibold">· current</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+        {error && <p className="text-sm text-red-600 mt-2">{error}</p>}
+        <div className="flex flex-wrap items-center gap-3 pt-3">
+          <label className="flex items-center gap-1.5 text-xs text-slate-500">
+            Other date
+            <DateInput value={otherDate} onChange={(e) => setOtherDate(e.target.value)} className="rounded-lg border border-slate-200 px-2 py-1 text-xs" />
+            {otherDate && <button type="button" onClick={() => setOtherDate('')} className="text-[#1e5c97] hover:underline">back to the 4 weeks</button>}
+          </label>
+          <div className="ml-auto flex items-center gap-2">
+            {current > 0 && (
+              <button type="button" disabled={busy} onClick={() => assign(0)}
+                className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-60">
+                Remove make-up
+              </button>
             )}
-          </dd>
-        </dl>
-        {error && <p className="text-sm text-red-600 mb-2">{error}</p>}
-        <div className="flex justify-end">
-          <button onClick={saveChanges} disabled={busy || loading}
-            className="btn-grad flex items-center gap-1.5 rounded-lg text-sm font-semibold px-5 py-2 disabled:opacity-60">
-            {busy ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}
-            Save Changes
-          </button>
+            <button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50">Close</button>
+          </div>
         </div>
       </div>
     </div>

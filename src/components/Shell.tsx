@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import { registerNavForTitles, setTabTitle, type NavTree } from '../lib/pageTitle';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   Users, GraduationCap, CalendarDays, ClipboardCheck, UserRound,
@@ -224,6 +225,9 @@ function groupsContaining(nav: NavEntry[], path: string): Set<string> {
 export function Shell() {
   const navigate = useNavigate();
   const location = useLocation();
+  // Browser-tab title from the sidebar labels, short ("Grp·Sched"), so many
+  // open tabs stay tellable apart; PageHero appends the record name.
+  useLayoutEffect(() => { registerNavForTitles(FULL_NAV as unknown as NavTree); setTabTitle(location.pathname); }, [location.pathname]);
   const user = getStoredUser();
   const superU = isSuperUser(user);
   const { canView, map: accessMap } = useAccess();
