@@ -33,8 +33,9 @@ export function PayrollHoursPage() {
   const navigate = useNavigate();
   const user = getStoredUser();
   const canSave = user?.userType?.toLowerCase() !== 'guest' && user?.canSave !== false;
-  // Legacy TimeSheetPayrollHrs: SuperUsers get the page too, locked to their own location.
+  // SiteMaster and SuperUser pick any location (or all); others are locked to their own.
   const isSiteMaster = (user?.userType || '').toLowerCase() === 'sitemaster';
+  const canPickLocation = isSiteMaster || (user?.userType || '').toLowerCase() === 'superuser';
 
   const [rows, setRows] = useState<Row[]>([]);
   const [locations, setLocations] = useState<{ value: number; label: string }[]>([]);
@@ -155,11 +156,11 @@ export function PayrollHoursPage() {
           <select
             value={locationId}
             onChange={(e) => setLocationId(Number(e.target.value))}
-            disabled={!isSiteMaster}
-            title={isSiteMaster ? undefined : 'Only a SiteMaster can change the location'}
+            disabled={!canPickLocation}
+            title={canPickLocation ? undefined : 'Only a SiteMaster or SuperUser can change the location'}
             className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-600 focus:outline-none focus:ring-2 focus:ring-[#1e5c97]/40 disabled:bg-slate-50"
           >
-            {isSiteMaster && <option value={0}>All locations</option>}
+            {canPickLocation && <option value={0}>All locations</option>}
             {locations.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
           </select>
         </label>
