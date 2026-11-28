@@ -20,7 +20,8 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from '
 import { useUrlParam } from '../lib/urlState';
 import { createPortal } from 'react-dom';
 import { useParams, Link } from 'react-router-dom';
-import { Loader2, AlertCircle, RefreshCw, Save, Download, X, Check, History, UserCog, ChevronRight, SquarePen, Columns3, RotateCcw, Info } from 'lucide-react';
+import { Loader2, AlertCircle, RefreshCw, Save, Download, X, Check, History, UserCog, ChevronRight, SquarePen, Columns3, RotateCcw } from 'lucide-react';
+import { NEW_TAB } from '../lib/history';
 import { apiRequest, getStoredUser } from '../api/portalApi';
 import { PageHero } from '../components/PageHero';
 import { PickerPanel } from '../components/PickerPanel';
@@ -83,28 +84,164 @@ const liveNet = (r: Row, v: (f: string) => number): { net: number; sub: number }
   return { net, sub: net + loans };
 };
 
-// Where each adjustment comes from. P_TimeSheet_Payroll_RefreshFromHR rebuilds
-// them from these tables, so they are shown read-only on the sheet and the API
-// keeps the stored values on save (user decision 2026-11-27: edits here were
-// silently replaced by the next "Re-Calculate from HR").
-const ADJ_SOURCE: Record<string, string> = {
-  PayrollBonus: 'From Bonus add-ons due this month. Change the add-on, then Re-Calculate from HR.',
-  PayrollPenalty: 'From Penalty add-ons due this month and Coach Attendance (absence) deductions in this period. Change them there, then Re-Calculate from HR.',
-  PayrollLoansShort: 'Advance: expenses given to this coach between the sheet\'s start and end dates. Change the expense, then Re-Calculate from HR.',
-  PayrollLoansLong: 'From LongLoan add-ons due this month. Change the add-on, then Re-Calculate from HR.',
+// Bonus / Penalty / Advance / Loans are rebuilt by P_TimeSheet_Payroll_RefreshFromHR
+// from add-ons, coach attendance and expenses, so they are shown read-only on
+// the sheet and the API keeps the stored values on save (user decision
+// 2026-11-27: edits here were silently replaced by the next recalculation).
+// ── "How is this number made up" popups (user, 2026-11-27) ─────────────────
+// The records behind Bonus / Penalty / Advance / Loans come from
+// GET /api/portal/payroll/sheet/{id}/sources (same rules as the recalculation).
+type SrcItem = {
+  PayrollID: number; CoachID: number; Col: string; Kind: 'Add-on' | 'Attendance' | 'Expense';
+  RefId: number; RefDate: string | null; Label: string | null; Reason: string | null; Installment: number | null;
+  OrigAmount: number | null; OrigCurrency: string | null; Total: number | null; RuleText: string | null;
+  Amount: number | null; Remarks: string | null;
 };
-
-const TOTAL_RULE = {
-  subtotal: 'SubTotal = Salary + Bonus − Penalty + Tot. Priv. (all sections, Rate × Cnt).',
-  net: 'Net2Pay = SubTotal − Advance − Loans (0 when the coach is marked NoWork).',
+type SrcPeriod = { month: number; year: number; start: string | null; end: string | null };
+type SrcMap = Record<number, Record<string, SrcItem[]>>;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const dmy = (v: string | null) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v ?? '');
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : '';
 };
+const amt = (v: number | null) => (v == null ? '-' : v.toLocaleString(undefined, { maximumFractionDigits: 2 }));
+const SRC_LINK: Record<SrcItem['Kind'], (id: number) => string> = {
+  'Add-on': (id) => `/payroll/addons/${id}`,
+  Expense: (id) => `/expenses/${id}`,
+  Attendance: (id) => `/payroll/coach-attendance/${id}`,
+};
+const SRC_NAME: Record<SrcItem['Kind'], string> = { 'Add-on': 'Add-on', Expense: 'Expense', Attendance: 'Absence' };
 
-// Small "how is this calculated" icon next to a header; the rule shows on hover.
-function HowTip({ text }: { text: string }) {
+function explainCol(col: string, p: SrcPeriod | null): string {
+  const month = p && p.month ? `${MONTHS[p.month - 1]} ${p.year}` : 'this month';
+  const range = p && p.start && p.end ? `${dmy(p.start)} to ${dmy(p.end)}` : 'this period';
+  switch (col) {
+    case 'PayrollBonus': return `Bonus add-on installments due in ${month}.`;
+    case 'PayrollPenalty': return `Penalty add-on installments due in ${month}, plus Coach Attendance deductions from ${range}.`;
+    case 'PayrollLoansShort': return `Expenses given to this coach from ${range}.`;
+    default: return `LongLoan add-on installments due in ${month}.`;
+  }
+}
+
+function describe(it: SrcItem): string {
+  if (it.Kind === 'Add-on')
+    return `${it.Label} of ${amt(it.Total)} ${it.OrigCurrency ?? ''} · installment ${it.Installment}: ${amt(it.OrigAmount)} ${it.OrigCurrency ?? ''}`;
+  if (it.Kind === 'Expense')
+    return [`${it.Label ?? 'Expense'} · ${amt(it.OrigAmount)} ${it.OrigCurrency ?? ''}`, it.Remarks?.trim()].filter(Boolean).join(' · ');
+  return [it.Label, it.Reason, it.RuleText].filter((x) => x && String(x).trim()).join(' · ');
+}
+
+// A number with its breakdown: hover (or tap) opens a small panel next to it.
+function Breakdown({ children, render, className }: { children: ReactNode; render: () => ReactNode; className?: string }) {
+  const [rect, setRect] = useState<DOMRect | null>(null);
+  const timer = useRef<number | null>(null);
+  const cancel = () => { if (timer.current) { window.clearTimeout(timer.current); timer.current = null; } };
+  const close = () => { cancel(); timer.current = window.setTimeout(() => setRect(null), 180); };
+  const open = (el: HTMLElement) => { cancel(); setRect(el.getBoundingClientRect()); };
+  useEffect(() => {
+    if (!rect) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setRect(null); };
+    const onScroll = () => setRect(null);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', onScroll, true);
+    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('scroll', onScroll, true); };
+  }, [rect]);
+  const W = 420;
+  let pos: React.CSSProperties | null = null;
+  if (rect) {
+    const left = Math.max(8, Math.min(rect.right - W, window.innerWidth - W - 8));
+    pos = window.innerHeight - rect.bottom > 280 ? { left, top: rect.bottom + 4 } : { left, bottom: window.innerHeight - rect.top + 4 };
+  }
   return (
-    <span title={text} aria-label={text} className="inline-flex cursor-help align-middle text-slate-400 hover:text-[#1e5c97]">
-      <Info className="size-3.5" />
-    </span>
+    <>
+      <button type="button" onMouseEnter={(e) => open(e.currentTarget)} onMouseLeave={close}
+        onClick={(e) => (rect ? setRect(null) : open(e.currentTarget))}
+        className={`cursor-help underline decoration-dotted decoration-slate-300 underline-offset-4 tabular-nums ${className ?? ''}`}>
+        {children}
+      </button>
+      {rect && pos && createPortal(
+        <div role="dialog" onMouseEnter={cancel} onMouseLeave={close} style={{ position: 'fixed', width: W, ...pos }}
+          className="z-[70] max-h-[60vh] overflow-y-auto rounded-xl border border-slate-200 bg-white p-3 text-left text-xs font-normal text-slate-700 shadow-2xl">
+          {render()}
+        </div>,
+        document.body,
+      )}
+    </>
+  );
+}
+
+function AdjBreakdown({ row, col, label, items, period }: {
+  row: Row; col: string; label: string; items: SrcItem[]; period: SrcPeriod | null;
+}) {
+  const stored = num(row, col);
+  const total = items.reduce((t, i) => t + (Number(i.Amount) || 0), 0);
+  const paid = row.PayrollIndivPaid === true;
+  const match = Math.abs(Math.round(total) - stored) <= Math.max(1, items.length) - (items.length ? 0 : 1);
+  return (
+    <div>
+      <p className="text-sm font-bold text-slate-800">{label}: {sym(curOf(row))} {money(stored)}</p>
+      <p className="mb-2 text-slate-500">{explainCol(col, period)}</p>
+      {items.length === 0 ? (
+        <p className="text-slate-400">No records, so 0.</p>
+      ) : (
+        <table className="w-full">
+          <tbody>
+            {items.map((it) => (
+              <tr key={`${it.Kind}-${it.RefId}-${it.Installment ?? ''}`} className="border-t border-slate-100 align-top">
+                <td className="py-1 pr-2 whitespace-nowrap text-slate-500">{dmy(it.RefDate)}</td>
+                <td className="py-1 pr-2">
+                  <Link {...NEW_TAB} to={SRC_LINK[it.Kind](it.RefId)} className="font-semibold text-[#1e5c97] hover:underline">
+                    {SRC_NAME[it.Kind]} #{it.RefId}
+                  </Link>
+                  <div className="text-slate-500">{describe(it)}</div>
+                </td>
+                <td className="py-1 text-right font-semibold tabular-nums whitespace-nowrap">{amt(it.Amount)}</td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr className="border-t-2 border-slate-200">
+              <td colSpan={2} className="py-1 font-semibold">Total of the records</td>
+              <td className="py-1 text-right font-bold tabular-nums">{money(Math.round(total))}</td>
+            </tr>
+          </tfoot>
+        </table>
+      )}
+      {paid ? (
+        <p className="mt-2 text-amber-700">This payroll is marked Paid: Re-Calculate from HR does not change it.</p>
+      ) : !match ? (
+        <p className="mt-2 text-rose-700">
+          Stored {money(stored)}, records {money(Math.round(total))}: the records changed after the last recalculation.
+          Press Re-Calculate from HR to update it.
+        </p>
+      ) : null}
+      <p className="mt-2 text-[11px] text-slate-400">To change it, edit the record (link opens a new tab), then press Re-Calculate from HR.</p>
+    </div>
+  );
+}
+
+function SumLines({ title, lines, result, note }: { title: string; lines: [string, number, 1 | -1][]; result: [string, string]; note?: string }) {
+  return (
+    <div>
+      <p className="mb-1.5 text-sm font-bold text-slate-800">{title}</p>
+      <table className="w-full">
+        <tbody>
+          {lines.map(([l, v, sign], i) => (
+            <tr key={l} className="border-t border-slate-100">
+              <td className="py-1">{i === 0 ? '' : sign < 0 ? '−' : '+'} {l}</td>
+              <td className={`py-1 text-right tabular-nums ${sign < 0 ? 'text-rose-700' : ''}`}>{money(v)}</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr className="border-t-2 border-slate-200">
+            <td className="py-1 font-semibold">= {result[0]}</td>
+            <td className="py-1 text-right font-bold tabular-nums">{result[1]}</td>
+          </tr>
+        </tfoot>
+      </table>
+      {note && <p className="mt-2 text-[11px] text-slate-400">{note}</p>}
+    </div>
   );
 }
 
@@ -193,6 +330,23 @@ export function PayrollSheetPage() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
+  // Records behind each Bonus / Penalty / Advance / Loans (for the popups).
+  const [sources, setSources] = useState<SrcMap>({});
+  const [period, setPeriod] = useState<SrcPeriod | null>(null);
+  function loadSources() {
+    apiRequest<{ period: SrcPeriod; items: SrcItem[] }>(`/api/portal/payroll/sheet/${timesheetId}/sources`)
+      .then((d) => {
+        const m: SrcMap = {};
+        for (const it of d.items ?? []) {
+          const byCol = (m[it.PayrollID] = m[it.PayrollID] ?? {});
+          (byCol[it.Col] = byCol[it.Col] ?? []).push(it);
+        }
+        setSources(m);
+        setPeriod(d.period ?? null);
+      })
+      .catch(() => { setSources({}); setPeriod(null); });
+  }
+
   function load(refresh = false) {
     setLoading(true);
     setError('');
@@ -200,7 +354,7 @@ export function PayrollSheetPage() {
     if (showNoWork) q.set('showNoWork', 'true');
     if (refresh) q.set('refresh', 'true');
     apiRequest<Row[]>(`/api/portal/payroll/sheet/${timesheetId}?${q}`)
-      .then((data) => { setRows(data); setEdits({}); })
+      .then((data) => { setRows(data); setEdits({}); loadSources(); })
       .catch((e) => setError(e instanceof Error ? e.message : 'Could not load the payroll.'))
       .finally(() => setLoading(false));
   }
@@ -538,10 +692,10 @@ export function PayrollSheetPage() {
                 ))}
                 {cols.totPriv && <th rowSpan={twoRowHeader ? 2 : 1} className={`${th} px-2 text-right border-l border-slate-200`}><SortBtn k="totPriv">Tot. Priv.</SortBtn></th>}
                 {ADJUSTMENTS.filter(([, , , k]) => cols[k]).map(([label, f], i) => (
-                  <th key={f} rowSpan={twoRowHeader ? 2 : 1} className={`${th} text-right ${i === 0 ? 'border-l border-slate-200' : ''}`}><span className="inline-flex items-center gap-1"><SortBtn k={f}>{label}</SortBtn><HowTip text={ADJ_SOURCE[f]} /></span></th>
+                  <th key={f} rowSpan={twoRowHeader ? 2 : 1} className={`${th} text-right ${i === 0 ? 'border-l border-slate-200' : ''}`}><SortBtn k={f}>{label}</SortBtn></th>
                 ))}
-                {cols.subtotal && <th rowSpan={twoRowHeader ? 2 : 1} className={`${th} px-2 text-right border-l border-slate-200`}><span className="inline-flex items-center gap-1"><SortBtn k="subtotal">SubTotal</SortBtn><HowTip text={TOTAL_RULE.subtotal} /></span></th>}
-                {cols.net && <th rowSpan={twoRowHeader ? 2 : 1} className={`${th} px-2 text-right`}><span className="inline-flex items-center gap-1"><SortBtn k="net">Net2Pay</SortBtn><HowTip text={TOTAL_RULE.net} /></span></th>}
+                {cols.subtotal && <th rowSpan={twoRowHeader ? 2 : 1} className={`${th} px-2 text-right border-l border-slate-200`}><SortBtn k="subtotal">SubTotal</SortBtn></th>}
+                {cols.net && <th rowSpan={twoRowHeader ? 2 : 1} className={`${th} px-2 text-right`}><SortBtn k="net">Net2Pay</SortBtn></th>}
                 {cols.paid && <th rowSpan={twoRowHeader ? 2 : 1} className={`${th} text-center`}><SortBtn k="paid">Paid</SortBtn></th>}
                 {cols.nowork && <th rowSpan={twoRowHeader ? 2 : 1} className={`${th} text-center`}><SortBtn k="nowork">NoWork</SortBtn></th>}
               </tr>
@@ -606,16 +760,33 @@ export function PayrollSheetPage() {
                         {money(totPrivOf(r))}
                       </td>
                     )}
-                    {ADJUSTMENTS.filter(([, , , k]) => cols[k]).map(([, f, sign], i) => (
-                      <td key={f} title={ADJ_SOURCE[f]} className={`px-2 py-1 text-right tabular-nums font-medium ${i === 0 ? 'border-l border-slate-100' : ''} ${sign < 0 ? 'bg-rose-50/50 text-rose-700' : 'bg-emerald-50/40 text-emerald-700'}`}>
-                        {money(num(r, f))}
+                    {ADJUSTMENTS.filter(([, , , k]) => cols[k]).map(([label, f, sign], i) => (
+                      <td key={f} className={`px-2 py-1 text-right tabular-nums font-medium ${i === 0 ? 'border-l border-slate-100' : ''} ${sign < 0 ? 'bg-rose-50/50 text-rose-700' : 'bg-emerald-50/40 text-emerald-700'}`}>
+                        <Breakdown render={() => <AdjBreakdown row={r} col={f} label={label} items={sources[id]?.[f] ?? []} period={period} />}>
+                          {money(num(r, f))}
+                        </Breakdown>
                       </td>
                     ))}
                     {cols.subtotal && (
-                      <td className="px-2 py-1 text-right tabular-nums font-semibold bg-slate-50 border-l border-slate-100">{money(netOf(r).sub)}</td>
+                      <td className="px-2 py-1 text-right tabular-nums font-semibold bg-slate-50 border-l border-slate-100">
+                        <Breakdown render={() => {
+                          const { sub } = netOf(r);
+                          const salary = val(r, 'PayrollSalary'), bonus = val(r, 'PayrollBonus'), penalty = val(r, 'PayrollPenalty');
+                          return <SumLines title="SubTotal" result={['SubTotal', money(sub)]}
+                            lines={[['Salary', salary, 1], ['Bonus', bonus, 1], ['Penalty', penalty, -1], ['Tot. Priv. (all sections, Rate × Cnt)', sub - salary - bonus + penalty, 1]]}
+                            note={hrCurOf(r) !== cur ? `Sections are paid in ${hrCurOf(r)} and converted at ${money(num(r, 'PayrollRate'))}.` : undefined} />;
+                        }}>{money(netOf(r).sub)}</Breakdown>
+                      </td>
                     )}
                     {cols.net && (
-                      <td className="px-2 py-1 text-right tabular-nums font-extrabold bg-amber-50/70">{sym(cur)} {money(netOf(r).net)}</td>
+                      <td className="px-2 py-1 text-right tabular-nums font-extrabold bg-amber-50/70">
+                        <Breakdown render={() => {
+                          const { net, sub } = netOf(r);
+                          return <SumLines title="Net2Pay" result={['Net2Pay', `${sym(cur)} ${money(net)}`]}
+                            lines={[['SubTotal', sub, 1], ['Advance', val(r, 'PayrollLoansShort'), -1], ['Loans', val(r, 'PayrollLoansLong'), -1]]}
+                            note={noWork ? 'Marked NoWork, so Net2Pay is 0.' : undefined} />;
+                        }}>{sym(cur)} {money(netOf(r).net)}</Breakdown>
+                      </td>
                     )}
                     {cols.paid && (
                       <td className="px-1.5 py-1 text-center">
@@ -678,6 +849,8 @@ export function PayrollSheetPage() {
       {openRow && (
         <CoachCard
           row={openRow}
+          sources={sources}
+          period={period}
           canEdit={canEdit}
           startWithHistory={startHist}
           currentTimesheetId={Number(timesheetId)}
@@ -693,9 +866,9 @@ export function PayrollSheetPage() {
 // Self-contained: keeps its own active row + edits so the payroll-history list
 // can switch to any month in the SAME popup and still edit + save it.
 function CoachCard({
-  row, canEdit, startWithHistory, currentTimesheetId, onReloadCurrent, onClose,
+  row, sources, period, canEdit, startWithHistory, currentTimesheetId, onReloadCurrent, onClose,
 }: {
-  row: Row; canEdit: boolean;
+  row: Row; sources: SrcMap; period: SrcPeriod | null; canEdit: boolean;
   startWithHistory?: boolean; currentTimesheetId?: number;
   onReloadCurrent?: () => void; onClose: () => void;
 }) {
@@ -855,9 +1028,15 @@ function CoachCard({
           {/* adjustments on one row */}
           <div className="grid grid-cols-4 gap-2">
             {ADJUSTMENTS.map(([al, f, sign]) => (
-              <div key={f} title={ADJ_SOURCE[f]}>
-                <label className={`${label} inline-flex items-center gap-1`}>{al}{sign < 0 ? ' −' : ' +'} <HowTip text={ADJ_SOURCE[f]} /></label>
-                <div className={`${box} mt-0.5 bg-slate-50 ${sign < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>{money(num(active, f))}</div>
+              <div key={f}>
+                <label className={label}>{al}{sign < 0 ? ' −' : ' +'}</label>
+                <div className={`${box} mt-0.5 bg-slate-50 ${sign < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                  {sources[num(active, 'PayrollID')] !== undefined || tsIdOf(active) === currentTimesheetId ? (
+                    <Breakdown render={() => <AdjBreakdown row={active} col={f} label={al} items={sources[num(active, 'PayrollID')]?.[f] ?? []} period={period} />}>
+                      {money(num(active, f))}
+                    </Breakdown>
+                  ) : money(num(active, f))}
+                </div>
               </div>
             ))}
           </div>
