@@ -13,6 +13,9 @@ export interface PayrollLock {
   year: number;
   monthLabel: string;
   status: string | null;
+  /** What to show: "Payroll being processed" while a locked month still has coaches to pay, else the status. */
+  displayStatus?: string | null;
+  unpaidRows?: number;
   start: string | null;
   end: string | null;
   lockedAt: string | null;
@@ -87,6 +90,7 @@ export interface ChangesPeriod {
   start: string | null;
   end: string | null;
   status: string | null;
+  displayStatus?: string | null;
   locked: boolean;
   lockedAt: string | null;
   lockedByName: string | null;
@@ -97,6 +101,18 @@ export interface ChangesResponse {
   period: ChangesPeriod | null;
   items: ChangeItem[];
   truncated?: boolean;
+}
+
+/** The name of a processed (locked) month while coaches are still to be paid (the API's wording). */
+export const PAYROLL_PROCESSING = 'Payroll being processed';
+
+/** Badge colours of a timesheet status: Open green, being processed violet, Closed blue, ClosedNoPayment rose. */
+export function timesheetStatusClass(status: string | null | undefined): string {
+  const s = String(status ?? '');
+  return s === 'Open' ? 'bg-emerald-100 text-emerald-800'
+    : s === PAYROLL_PROCESSING ? 'bg-violet-100 text-violet-800'
+    : s === 'ClosedNoPayment' ? 'bg-rose-100 text-rose-800'
+    : 'bg-sky-100 text-sky-800';
 }
 
 export const fetchPayrollLock = (timesheetId: number | string) =>

@@ -600,7 +600,7 @@ export function PayrollSheetPage() {
   return (
     <div className="p-6 md:p-8">
       <SmartBack label="Timesheets" fallback="/payroll/timesheets" />
-      <PageHero title={`Payroll: ${title}`} subtitle={`${viewRows.length} coach(es)${loc ? ` · ${loc}` : ''}`} slide={2} />
+      <PageHero title={`Payroll: ${title}`} subtitle={`${viewRows.length} coach(es)${loc ? ` · ${loc}` : ''}${lock?.displayStatus ? ` · ${lock.displayStatus}` : ''}`} slide={2} />
 
       <div className="flex flex-wrap items-center gap-3 mb-4">
         <label className="flex items-center gap-1.5 text-sm text-slate-600">

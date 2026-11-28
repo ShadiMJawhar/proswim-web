@@ -479,7 +479,7 @@ export function PayrollChangesPage() {
   const filtered = !!(coach || source || ql || chipKeys.length);
 
   const subtitle = loading ? 'Loading…'
-    : period ? `${period.monthLabel} · ${fmtDate(period.start)}–${fmtDate(period.end)} · ${period.status || '-'}${period.locked ? ' · 🔒 locked' : ''}`
+    : period ? `${period.monthLabel} · ${fmtDate(period.start)}–${fmtDate(period.end)} · ${period.displayStatus || period.status || '-'}${period.locked ? ' · 🔒 locked' : ''}`
     : data ? 'Last 31 days' : '';
   const labelWarning = labelWarningOf(period);
 

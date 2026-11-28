@@ -9,6 +9,7 @@ import { ModuleListPage, type ModuleConfig, type Row } from '../components/Modul
 import { apiRequest, getStoredUser } from '../api/portalApi';
 import { fmtDateTime, toDate } from '../lib/dates';
 import { toast } from '../components/Toast';
+import { PAYROLL_PROCESSING, timesheetStatusClass } from '../lib/payrollLock';
 
 const LOOKUPS = '/api/portal/modules/lookups';
 
@@ -124,6 +125,8 @@ async function timesheetStatusBody(id: unknown, status: string): Promise<Row> {
 function TimesheetStatusButton({ row, reload }: { row: Row; reload?: () => void }) {
   const [busy, setBusy] = useState(false);
   if ((getStoredUser()?.userType || '').toLowerCase() !== 'sitemaster') return null;
+  // A processed month is unlocked from its payroll sheet (with a reason), not reopened here.
+  if (row.PayrollLocked === true) return <span className="text-[11px] text-slate-400" title="Unlock it from the payroll sheet">Locked</span>;
   const open = isTimesheetOpen(row);
   async function toggle(e: React.MouseEvent) {
     e.stopPropagation();
@@ -162,8 +165,8 @@ const timesheets: ModuleConfig = {
   endpoint: '/api/portal/payroll/timesheets',
   idKey: 'TimesheetID',
   editBase: '/payroll/timesheets',
-  // Open = working (green tint); Closed = done (blue tint).
-  rowClass: (r) => (isTimesheetOpen(r) ? 'bg-emerald-50/60' : 'bg-sky-50/50'),
+  // Open = working (green tint); payroll being processed = violet; Closed = done (blue tint).
+  rowClass: (r) => (isTimesheetOpen(r) ? 'bg-emerald-50/60' : r.DisplayStatus === PAYROLL_PROCESSING ? 'bg-violet-50/60' : 'bg-sky-50/50'),
   filters: [
     { param: 'dateFrom', label: 'From', type: 'date', initial: TS_RANGE.from },
     { param: 'dateTo', label: 'To', type: 'date', initial: TS_RANGE.to },
@@ -181,11 +184,15 @@ const timesheets: ModuleConfig = {
   ],
   renderCell: (row, col, reload) => {
     if (col.key === 'TimesheetStatus') {
-      const s = String(row.TimesheetStatus ?? '');
-      const cls = s === 'Open' ? 'bg-emerald-100 text-emerald-800'
-        : s === 'ClosedNoPayment' ? 'bg-amber-100 text-amber-800'
-        : 'bg-sky-100 text-sky-800';
-      return <span className={`text-[11px] font-bold rounded-full px-2 py-0.5 ${cls}`}>{s || '-'}</span>;
+      // A processed (locked) month reads "Payroll being processed" until every coach is paid.
+      const s = String(row.DisplayStatus ?? row.TimesheetStatus ?? '');
+      const locked = row.PayrollLocked === true;
+      const by = locked && row.PayrollLockedBy ? `Processed and locked by ${String(row.PayrollLockedBy)}` : locked ? 'Processed and locked' : undefined;
+      return (
+        <span title={by} className={`inline-flex items-center gap-1 text-[11px] font-bold rounded-full px-2 py-0.5 whitespace-nowrap ${timesheetStatusClass(s)}`}>
+          {locked && <Lock className="size-3" />}{s || '-'}
+        </span>
+      );
     }
     if (col.key === '_payroll') {
       return (
