@@ -34,6 +34,7 @@ const ICONS: Record<string, Icon> = {
   '/classes': CalendarDays, '/semesters': ClipboardCheck, '/pack-types': Layers,
   '/sessions/generate': CalendarPlus,
   '/payroll/timesheets': Clock, '/payroll/addons': Wallet, '/payroll/coach-attendance': ClipboardCheck,
+  '/payroll/changes': History,
   '/reports/by-month': BarChart3, '/reports/by-semester': BarChart3, '/reports/by-coach': BarChart3,
   '/reports/by-private': BarChart3, '/reports/by-attendance': BarChart3, '/reports/payments-by-coach': BarChart3,
   '/user-activity': Clock, '/change-log': History, '/cleanup': Wand2,

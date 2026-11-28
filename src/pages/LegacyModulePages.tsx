@@ -101,7 +101,26 @@ const ADDON_RANGE = (() => {
 const isTimesheetOpen = (r: Row) => String(r.TimesheetStatus) === 'Open';
 
 // Close / reopen a timesheet in place. Sitemaster only (the API gates it too).
-// Re-sends the row with a changed status, so every other field is preserved.
+// The PUT must be right on the API both before and after payroll-lock §2.3,
+// since web and API are deployed separately. The older API rewrites all eight
+// columns from the body: a missing date becomes now, the rate 1500, the % 100,
+// the remarks "", and a month/year sent as a number the current month (that
+// relabelled sheet #88). The newer API merges the body over the stored row. So
+// the stored row is re-read (not the list row, so an edit made since the list
+// loaded isn't reverted) and sent back as it is, month/year as text (which both
+// read), with only the status changed.
+// A processed (locked) month refuses the change with a 409 message, shown as a
+// toast since the list rows don't carry the lock.
+const TIMESHEET_KEPT = ['TimesheetStartDate', 'TimesheetEndDate', 'TimesheetRemarks', 'TimesheetSalaryPercent', 'TimeSheetCurrencyRate'];
+async function timesheetStatusBody(id: unknown, status: string): Promise<Row> {
+  const stored = await apiRequest<Row>(`/api/portal/edit/timesheet/${id}`);
+  const body: Row = {};
+  for (const k of TIMESHEET_KEPT) if (stored?.[k] != null) body[k] = stored[k];
+  for (const k of ['TimesheetMonth', 'TimesheetYr']) if (stored?.[k] != null) body[k] = String(stored[k]);
+  body.TimesheetStatus = status;
+  return body;
+}
+
 function TimesheetStatusButton({ row, reload }: { row: Row; reload?: () => void }) {
   const [busy, setBusy] = useState(false);
   if ((getStoredUser()?.userType || '').toLowerCase() !== 'sitemaster') return null;
@@ -112,9 +131,10 @@ function TimesheetStatusButton({ row, reload }: { row: Row; reload?: () => void 
     if (!window.confirm(`Mark this timesheet as ${next}?`)) return;
     setBusy(true);
     try {
+      const body = await timesheetStatusBody(row.TimesheetID, next);
       await apiRequest(`/api/portal/edit/timesheet/${row.TimesheetID}`, {
         method: 'PUT',
-        body: JSON.stringify({ ...row, TimesheetStatus: next }),
+        body: JSON.stringify(body),
       });
       toast.success(`Timesheet ${next.toLowerCase()}.`);
       reload?.();

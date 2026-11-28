@@ -15,18 +15,27 @@
 // Two ways to work: the overview grid (location filter + full column totals),
 // and a per-coach payroll card (click a coach) to review and edit one coach at
 // a time in a clean layout.
+//
+// "Process payroll" (2026-11-28, payroll-lock/DESIGN.md §3.1): the Site Master
+// runs one last recalculation and LOCKS the month. The database refuses every
+// later change to its numbers (from either system); here a locked month only
+// keeps Paid editable, and the change log lists every recalculation and edit.
 
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useUrlParam } from '../lib/urlState';
 import { createPortal } from 'react-dom';
 import { useParams, Link } from 'react-router-dom';
-import { Loader2, AlertCircle, RefreshCw, Save, Download, X, Check, History, UserCog, ChevronRight, SquarePen, Columns3, RotateCcw } from 'lucide-react';
+import { Loader2, AlertCircle, RefreshCw, Save, Download, X, Check, History, UserCog, ChevronRight, SquarePen, Columns3, RotateCcw, Lock, ScrollText } from 'lucide-react';
 import { NEW_TAB } from '../lib/history';
 import { apiRequest, getStoredUser } from '../api/portalApi';
 import { PageHero } from '../components/PageHero';
 import { PickerPanel } from '../components/PickerPanel';
 import { SmartBack } from '../components/SmartBack';
 import { toast } from '../components/Toast';
+import { PayrollLockBanner, ProcessPayrollModal, UnlockPayrollModal } from '../components/PayrollLock';
+import { fetchPayrollLock, isSiteMasterUser, type PayrollLock } from '../lib/payrollLock';
+
+const LOCKED_TITLE = "Locked — processed payroll can't be changed";
 
 type Row = Record<string, unknown>;
 type Cur = 'USD' | 'LBP';
@@ -347,9 +356,19 @@ export function PayrollSheetPage() {
       .catch(() => { setSources({}); setPeriod(null); });
   }
 
+  // Lock state of this month ("Process payroll"). Unknown (null) = not locked;
+  // installed=false = the database has no payroll lock yet (Process hidden).
+  const [lock, setLock] = useState<PayrollLock | null>(null);
+  const [processOpen, setProcessOpen] = useState(false);
+  const [unlockOpen, setUnlockOpen] = useState(false);
+  function loadLock() {
+    fetchPayrollLock(timesheetId ?? '').then(setLock).catch(() => { /* keep the last known state */ });
+  }
+
   function load(refresh = false) {
     setLoading(true);
     setError('');
+    loadLock(); // together with the sheet (contract §3.1)
     const q = new URLSearchParams();
     if (showNoWork) q.set('showNoWork', 'true');
     if (refresh) q.set('refresh', 'true');
@@ -522,6 +541,10 @@ export function PayrollSheetPage() {
   const canEdit = user?.userType?.toLowerCase() !== 'guest' && user?.canSave !== false;
   const canExport = user?.canExport;
   const dirtyCount = Object.keys(edits).length;
+  // A processed (locked) month: hours, NoWork, Save and Re-Calculate are off; Paid stays on.
+  const locked = !!lock?.locked;
+  const canEditNumbers = canEdit && !locked;
+  const isSiteMaster = isSiteMasterUser();
 
   function exportCsv() {
     const cols: [string, (r: Row) => string][] = [
@@ -643,13 +666,25 @@ export function PayrollSheetPage() {
         </div>
 
         <div className="flex-1" />
+        <Link {...NEW_TAB} to={`/payroll/changes?sheet=${timesheetId}`} title="Every recalculation and change to this month's payroll (opens a new tab)"
+          className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 text-sm font-semibold px-4 py-1.5 hover:bg-slate-50">
+          <ScrollText className="size-4" /> Change log
+        </Link>
+        {isSiteMaster && lock?.installed && !lock.locked && (
+          <button onClick={() => setProcessOpen(true)} disabled={busy || loading}
+            title="Run the recalculation one last time, then lock this month"
+            className="btn-grad flex items-center gap-1.5 rounded-lg text-sm font-semibold px-4 py-1.5 disabled:opacity-50">
+            <Lock className="size-4" /> Process payroll
+          </button>
+        )}
         {canExport && viewRows.length > 0 && (
           <button onClick={exportCsv}
             className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white text-[#1e5c97] text-sm font-semibold px-4 py-1.5 hover:bg-slate-50">
             <Download className="size-4" /> Export
           </button>
         )}
-        <button disabled={busy || loading} title="Reloads salary, rates and bonus/penalty add-ons from the coach profiles for unpaid rows (hours are never changed)"
+        <button disabled={busy || loading || locked}
+          title={locked ? "Locked — processed payroll can't be recalculated" : 'Reloads salary, rates and bonus/penalty add-ons from the coach profiles for unpaid rows (hours are never changed)'}
           onClick={() => {
             const msg = 'Re-calculate from HR?\n\nFor every UNPAID coach this reloads the salary, hourly rates and bonus/penalty add-ons '
               + 'from the coach profiles. Hours are never changed by this. Unsaved edits on this page will be lost.';
@@ -659,13 +694,17 @@ export function PayrollSheetPage() {
           <RefreshCw className="size-4" /> Re-Calculate from HR
         </button>
         {canEdit && (
-          <button onClick={saveAll} disabled={busy || dirtyCount === 0}
+          <button onClick={saveAll} disabled={busy || dirtyCount === 0 || locked} title={locked ? LOCKED_TITLE : undefined}
             className="flex items-center gap-1.5 rounded-lg bg-[#1e5c97] hover:bg-[#17497a] text-white text-sm font-semibold px-5 py-1.5 disabled:opacity-50">
             {busy ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}
             Save Changes {dirtyCount > 0 && `(${dirtyCount})`}
           </button>
         )}
       </div>
+
+      {locked && lock && (
+        <PayrollLockBanner lock={lock} onUnlock={isSiteMaster ? () => setUnlockOpen(true) : undefined} />
+      )}
 
       {error && (
         <div className="flex items-center gap-2 bg-red-50 border border-red-100 rounded-xl p-3 mb-4">
@@ -745,8 +784,8 @@ export function PayrollSheetPage() {
                           </td>
                         )}
                         <td className={`px-1.5 py-1 bg-sky-50/40 ${!cols.rate ? 'border-l border-slate-100' : ''}`}>
-                          <NumBox disabled={!canEdit} value={val(r, d.cnt)} onChange={(n) => edit(id, d.cnt, n)}
-                            className="w-[4em] rounded-md border border-slate-200 bg-white px-1.5 py-1 text-[length:inherit] text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1e5c97]/40 disabled:bg-slate-50" />
+                          <NumBox disabled={!canEditNumbers} value={val(r, d.cnt)} onChange={(n) => edit(id, d.cnt, n)}
+                            className="w-[4em] rounded-md border border-slate-200 bg-white px-1.5 py-1 text-[length:inherit] text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1e5c97]/40 disabled:border-slate-100 disabled:bg-slate-100 disabled:text-slate-500" />
                         </td>
                         {cols.amount && (
                           <td className="px-1.5 py-1 text-right tabular-nums text-[0.9em] font-semibold text-slate-600 bg-sky-50/40">
@@ -795,7 +834,8 @@ export function PayrollSheetPage() {
                     )}
                     {cols.nowork && (
                       <td className="px-1.5 py-1 text-center">
-                        <input type="checkbox" checked={noWork} disabled={!canEdit} onChange={(e) => toggle(r, 'nowork', e.target.checked)} className="size-4 accent-rose-500" />
+                        <input type="checkbox" checked={noWork} disabled={!canEditNumbers} title={locked ? LOCKED_TITLE : undefined}
+                          onChange={(e) => toggle(r, 'nowork', e.target.checked)} className="size-4 accent-rose-500" />
                       </td>
                     )}
                   </tr>
@@ -852,10 +892,38 @@ export function PayrollSheetPage() {
           sources={sources}
           period={period}
           canEdit={canEdit}
+          locked={locked}
           startWithHistory={startHist}
           currentTimesheetId={Number(timesheetId)}
           onReloadCurrent={() => load()}
           onClose={() => setOpenId(null)}
+        />
+      )}
+
+      {processOpen && lock && (
+        <ProcessPayrollModal
+          timesheetId={Number(timesheetId)}
+          lock={lock}
+          rows={rows}
+          unsavedCount={dirtyCount}
+          onClose={() => { setProcessOpen(false); loadLock(); /* someone else may have locked it */ }}
+          onDone={(res) => {
+            setProcessOpen(false);
+            if (res?.lock) setLock(res.lock);
+            load(); // reloads the sheet and the lock info
+          }}
+        />
+      )}
+      {unlockOpen && lock && (
+        <UnlockPayrollModal
+          timesheetId={Number(timesheetId)}
+          lock={lock}
+          onClose={() => { setUnlockOpen(false); loadLock(); }}
+          onDone={(next) => {
+            setUnlockOpen(false);
+            setLock(next ?? { ...lock, locked: false, lockedAt: null, lockedBy: null, lockedByName: null, note: null });
+            load();
+          }}
         />
       )}
     </div>
@@ -866,9 +934,11 @@ export function PayrollSheetPage() {
 // Self-contained: keeps its own active row + edits so the payroll-history list
 // can switch to any month in the SAME popup and still edit + save it.
 function CoachCard({
-  row, sources, period, canEdit, startWithHistory, currentTimesheetId, onReloadCurrent, onClose,
+  row, sources, period, canEdit, locked, startWithHistory, currentTimesheetId, onReloadCurrent, onClose,
 }: {
   row: Row; sources: SrcMap; period: SrcPeriod | null; canEdit: boolean;
+  /** The open sheet is locked (processed). */
+  locked: boolean;
   startWithHistory?: boolean; currentTimesheetId?: number;
   onReloadCurrent?: () => void; onClose: () => void;
 }) {
@@ -901,6 +971,19 @@ function CoachCard({
   const paid = active.PayrollIndivPaid === true;
   const noWork = active.PayrollIndivNoWork === true;
   const monthLabel = tsLabel(active) || (activeTs ? `#${activeTs}` : 'Payroll');
+
+  // "All payrolls" can open another month: use that month's own lock state.
+  const [otherLock, setOtherLock] = useState<PayrollLock | null>(null);
+  const isCurrent = !activeTs || activeTs === currentTimesheetId;
+  useEffect(() => {
+    setOtherLock(null);
+    if (isCurrent) return;
+    let alive = true;
+    fetchPayrollLock(activeTs).then((l) => { if (alive) setOtherLock(l); }).catch(() => {});
+    return () => { alive = false; };
+  }, [activeTs, isCurrent]);
+  const lockedHere = isCurrent ? locked : !!otherLock?.locked;
+  const canEditNumbers = canEdit && !lockedHere;
 
   const v = (f: string) => edits[f] ?? num(active, f);
   const setF = (f: string, val: number) => setEdits((e) => ({ ...e, [f]: val }));
@@ -951,7 +1034,7 @@ function CoachCard({
 
   function pickHistory(h: Row) { setActive(h); setEdits({}); setShowHist(false); }
 
-  const box = 'w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-[13px] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1e5c97]/40 disabled:bg-slate-50';
+  const box = 'w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-[13px] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1e5c97]/40 disabled:bg-slate-100 disabled:text-slate-500';
   const label = 'text-[10px] font-semibold uppercase tracking-wide text-slate-400';
   const linkBtn = 'flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold';
 
@@ -971,6 +1054,11 @@ function CoachCard({
                 className={`${linkBtn} ${showHist ? 'border-[#1e5c97] bg-[#e8f0f8] text-[#1e5c97]' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}>
                 <History className="size-3.5" /> All payrolls
               </button>
+              <Link {...NEW_TAB} to={`/payroll/changes?sheet=${activeTs || currentTimesheetId}&coach=${coachId}`}
+                title="Changes to this coach's payroll in this month (opens a new tab)"
+                className={`${linkBtn} border-slate-200 text-slate-600 hover:bg-slate-50`}>
+                <ScrollText className="size-3.5" /> Change log
+              </Link>
               <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"><X className="size-4" /></button>
             </div>
           </div>
@@ -978,10 +1066,15 @@ function CoachCard({
             <span className="inline-flex items-center gap-1 rounded-full bg-[#e8f0f8] px-2 py-0.5 text-[11px] font-bold text-[#1e5c97]">
               <History className="size-3" /> Payroll {monthLabel}
             </span>
+            {lockedHere && (
+              <span title="This month was processed: only Paid can change" className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800">
+                <Lock className="size-3" /> Locked
+              </span>
+            )}
             <span className="text-xs text-slate-500">{str(active, 'LocationNickName')} · {cur}{hrCur !== cur ? ` / hours ${hrCur}` : ''}</span>
             <label className={`${label} ml-auto shrink-0`}>Salary ({sym(cur)})</label>
             <div className="w-28 shrink-0">
-              <NumBox disabled={!canEdit} value={v('PayrollSalary')} onChange={(n) => setF('PayrollSalary', n)} className={box + ' font-semibold'} />
+              <NumBox disabled={!canEditNumbers} value={v('PayrollSalary')} onChange={(n) => setF('PayrollSalary', n)} className={box + ' font-semibold'} />
             </div>
           </div>
         </div>
@@ -1059,8 +1152,8 @@ function CoachCard({
                   <span className="col-span-4 text-[13px] font-medium text-slate-700">{d.label}</span>
                   <span className="col-span-2 text-right text-xs text-slate-400 tabular-nums" title="Hourly rate (from HR)">{sym(hrCur)} {money(num(active, d.rate))}</span>
                   <div className="col-span-3">
-                    <NumBox disabled={!canEdit} value={v(d.cnt)} onChange={(n) => setF(d.cnt, n)}
-                      className="w-full rounded-md border border-sky-200 bg-sky-50/50 px-1.5 py-0.5 text-right text-[13px] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1e5c97]/40 disabled:bg-slate-50" />
+                    <NumBox disabled={!canEditNumbers} value={v(d.cnt)} onChange={(n) => setF(d.cnt, n)}
+                      className="w-full rounded-md border border-sky-200 bg-sky-50/50 px-1.5 py-0.5 text-right text-[13px] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1e5c97]/40 disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-500" />
                   </div>
                   <span className="col-span-3 text-right text-[13px] font-semibold text-slate-600 tabular-nums">{sym(hrCur)} {money(amountOf(d))}</span>
                 </div>
@@ -1078,8 +1171,8 @@ function CoachCard({
               <input type="checkbox" checked={paid} disabled={!canEdit} onChange={(e) => toggleActive('paid', e.target.checked)} className="size-3.5 accent-emerald-600" />
               Paid
             </label>
-            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600 select-none">
-              <input type="checkbox" checked={noWork} disabled={!canEdit} onChange={(e) => toggleActive('nowork', e.target.checked)} className="size-3.5 accent-rose-500" />
+            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600 select-none" title={lockedHere ? LOCKED_TITLE : undefined}>
+              <input type="checkbox" checked={noWork} disabled={!canEditNumbers} onChange={(e) => toggleActive('nowork', e.target.checked)} className="size-3.5 accent-rose-500" />
               No Work
             </label>
             <span className="ml-auto text-xs text-slate-500">SubTotal <b className="text-sm text-slate-700 tabular-nums">{sym(cur)} {money(live.sub)}</b></span>
@@ -1089,11 +1182,13 @@ function CoachCard({
 
         {/* footer */}
         <div className="flex items-center justify-end gap-2 border-t border-slate-100 px-4 py-2">
-          <p className="mr-auto text-[11px] text-slate-400">Hours are kept; salary &amp; rates refresh from the coach profile on save.</p>
+          <p className={`mr-auto text-[11px] ${lockedHere ? 'text-amber-700' : 'text-slate-400'}`}>
+            {lockedHere ? 'This month was processed and is locked: only Paid can change.' : <>Hours are kept; salary &amp; rates refresh from the coach profile on save.</>}
+          </p>
           <button onClick={onClose} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50">Close</button>
           {canEdit && (
-            <button onClick={() => saveActive(!paid)} disabled={saving}
-              title={paid ? 'Saves this payroll (already paid, so rates are not refreshed).' : "Saves, then reloads this coach's salary, currencies and hourly rates from the coach profile. Hours are not changed."}
+            <button onClick={() => saveActive(!paid)} disabled={saving || lockedHere}
+              title={lockedHere ? LOCKED_TITLE : paid ? 'Saves this payroll (already paid, so rates are not refreshed).' : "Saves, then reloads this coach's salary, currencies and hourly rates from the coach profile. Hours are not changed."}
               className="flex items-center gap-1.5 rounded-lg bg-[#1e5c97] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#17497a] disabled:opacity-50">
               {saving ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />} {paid ? 'Save' : 'Save & Recalc from HR'}
             </button>

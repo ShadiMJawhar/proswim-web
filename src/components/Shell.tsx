@@ -153,6 +153,11 @@ const FULL_NAV: NavEntry[] = [
       { to: '/payroll/coach-attendance', label: 'Coach Attendance', icon: ClipboardCheck },
       // Legacy "Attendance → Private Hrs" (TimeSheetPayrollHrs): hours only, no rates.
       { to: '/payroll/hours', label: 'Private Hrs', icon: Clock },
+      // Every recalculation and change to a month's payroll (tbl_Payroll_ChangeLog).
+      // superOnly: the API serves it to SiteMasters only; this also keeps it out of
+      // other roles' menus while the API's access catalog doesn't list it yet
+      // (unlisted routes fail open).
+      { to: '/payroll/changes', label: 'Change log', icon: History, superOnly: true },
     ],
   },
   {

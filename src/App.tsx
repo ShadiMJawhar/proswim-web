@@ -50,6 +50,7 @@ import { PaymentDeliveriesPage, PrivateDeliveriesPage } from './pages/Deliveries
 import { BulkWhatsAppPage } from './pages/BulkWhatsAppPage';
 import { SettingsAdminPage, TextSettingsPage } from './pages/SettingsAdminPage';
 import { PayrollSheetPage } from './pages/PayrollSheetPage';
+import { PayrollChangesPage } from './pages/PayrollChangesPage';
 import { AddonFormPage } from './pages/AddonFormPage';
 import { AttendanceSummaryPage, AttendanceDetailsPage } from './pages/AttendanceReports';
 import { FeedbackDashboardPage } from './pages/FeedbackDashboardPage';
@@ -253,6 +254,7 @@ export default function App() {
           <Route path="/payroll/timesheets" element={<TimesheetsPage />} />
           <Route path="/payroll/timesheets/:id" element={<TimesheetForm />} />
           <Route path="/payroll/sheet/:timesheetId" element={<PayrollSheetPage />} />
+          <Route path="/payroll/changes" element={<PayrollChangesPage />} />
           <Route path="/payroll/hours" element={<PayrollHoursPage />} />
           <Route path="/payroll/hours/:timesheetId" element={<PayrollHoursPage />} />
           <Route path="/payroll/addons" element={<AddonsListPage />} />

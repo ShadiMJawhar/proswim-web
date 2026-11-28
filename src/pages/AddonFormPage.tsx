@@ -163,7 +163,9 @@ export function AddonFormPage() {
       await apiRequest(`/api/portal/edit/addon/${id}`, { method: 'DELETE' });
       goBackToList();
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Delete failed.');
+      // e.g. the API's 409 when an installment falls in a processed (locked) month
+      const msg = e instanceof Error ? e.message : 'Delete failed.';
+      setError(msg); toast.error(msg);
     }
   }
 

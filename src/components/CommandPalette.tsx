@@ -54,6 +54,7 @@ const PAGES: Page[] = [
   { label: 'Timesheets', to: '/payroll/timesheets', icon: Clock, keywords: 'payroll salary' },
   { label: 'Payroll Add-ons', to: '/payroll/addons', icon: Wallet, keywords: 'bonus loan penalty' },
   { label: 'Coach Attendance', to: '/payroll/coach-attendance', icon: ClipboardCheck },
+  { label: 'Payroll Change Log', to: '/payroll/changes', icon: Clock, keywords: 'payroll audit history lock processed recalculation', superOnly: true },
   { label: 'Pack Types', to: '/pack-types', icon: Layers },
   { label: 'Settings', to: '/settings', icon: Settings },
   { label: 'Users', to: '/users', icon: Shield, keywords: 'accounts staff logins' },

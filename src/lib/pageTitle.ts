@@ -40,6 +40,7 @@ const ROUTES: [RegExp, string][] = [
   [/^\/expenses\/(new|\d+)/, 'Grp·Exp'],
   [/^\/payroll\/sheet\//, 'Pay·Sheet'],
   [/^\/payroll\/hours/, 'Pay·PrvHrs'],
+  [/^\/payroll\/changes/, 'Pay·Log'],
   [/^\/classes\/(new|\d+)/, 'SetG·Class'],
   [/^\/coaches/, 'Setup·Coaches'],
   [/^\/schools/, 'Std·Schools'],

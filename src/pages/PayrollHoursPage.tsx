@@ -4,6 +4,8 @@
 // the paid …HrCnt columns and recomputes the net, so this page and the Payroll
 // sheet always agree. Values shown are the paid …HrCnt columns.
 // NOTE: the "…Hr" columns are the HOURLY RATE, not hours — never show them here.
+// A processed (locked) month is read-only here (payroll-lock/DESIGN.md §3.3);
+// the database refuses the save anyway and the API's 409 message is shown.
 
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -11,7 +13,9 @@ import { Loader2, Save, ArrowLeft, AlertCircle } from 'lucide-react';
 import { apiRequest, getStoredUser } from '../api/portalApi';
 import { closeOrGo } from '../lib/history';
 import { useUrlParam } from '../lib/urlState';
+import { fetchPayrollLock, type PayrollLock } from '../lib/payrollLock';
 import { PageHero } from '../components/PageHero';
+import { PayrollLockBanner } from '../components/PayrollLock';
 import { toast } from '../components/Toast';
 
 const DISCIPLINES = [
@@ -81,6 +85,17 @@ export function PayrollHoursPage() {
 
   useEffect(() => { load(); }, [tsId, locationId]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Lock state of the selected timesheet; unknown (no access, old API) = not locked.
+  const [lock, setLock] = useState<PayrollLock | null>(null);
+  useEffect(() => {
+    setLock(null);
+    if (!tsId) return;
+    let alive = true;
+    fetchPayrollLock(tsId).then((l) => { if (alive) setLock(l); }).catch(() => {});
+    return () => { alive = false; };
+  }, [tsId]);
+  const locked = !!lock?.locked;
+
   function set(id: number, key: string, value: string) {
     const n = value === '' ? 0 : Number(value);
     setRows((old) => old.map((r) => (r.PayrollID === id ? { ...r, [key]: n } : r)));
@@ -110,7 +125,7 @@ export function PayrollHoursPage() {
 
   const title = rows[0] ? String(rows[0].TimesheetTitle ?? `Timesheet #${tsId}`) : `Timesheet #${tsId}`;
   const inputCls =
-    'w-16 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-right focus:outline-none focus:ring-2 focus:ring-[#1e5c97]/40';
+    'w-16 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-right focus:outline-none focus:ring-2 focus:ring-[#1e5c97]/40 disabled:bg-slate-100 disabled:text-slate-500';
 
   return (
     <div className="p-6">
@@ -128,7 +143,8 @@ export function PayrollHoursPage() {
             {canSave && (
               <button
                 onClick={save}
-                disabled={saving || rows.length === 0}
+                disabled={saving || rows.length === 0 || locked}
+                title={locked ? "Locked — processed payroll can't be changed" : undefined}
                 className="btn-grad flex items-center gap-1.5 rounded-lg text-xs font-semibold px-3 py-1.5 disabled:opacity-60"
               >
                 {saving ? <Loader2 className="size-3.5 animate-spin" /> : <Save className="size-3.5" />} Save
@@ -166,6 +182,7 @@ export function PayrollHoursPage() {
         </label>
       </div>
 
+      {locked && lock && <PayrollLockBanner lock={lock} />}
       {error && (
         <div className="flex items-center gap-2 bg-red-50 border border-red-100 rounded-xl p-3 mb-3">
           <AlertCircle className="size-4 text-red-500 shrink-0" />
@@ -196,7 +213,7 @@ export function PayrollHoursPage() {
                       <input
                         type="number"
                         min={0}
-                        disabled={!canSave}
+                        disabled={!canSave || locked}
                         value={String(r[d.cnt] ?? 0)}
                         onChange={(e) => set(r.PayrollID, d.cnt, e.target.value.replace(/[^0-9]/g, ''))}
                         className={inputCls}
