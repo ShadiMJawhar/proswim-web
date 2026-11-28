@@ -9,7 +9,7 @@ import { AlertCircle, AlertTriangle, CheckCircle2, Loader2, Lock, Unlock, X } fr
 import { apiRequest } from '../api/portalApi';
 import { fmtDate, fmtDateTime } from '../lib/dates';
 import {
-  friendlyField, fmtLogValue, valueTrend,
+  fetchPayrollLock, friendlyField, fmtLogValue, valueTrend,
   type PayrollChange, type PayrollLock, type ProcessPreview, type ProcessResult,
 } from '../lib/payrollLock';
 import { toast } from './Toast';
@@ -333,6 +333,43 @@ export function ProcessPayrollModal({ timesheetId, lock, rows, unsavedCount = 0,
 }
 
 // ── Unlock: Site Master only, with a reason that goes into the change log ────
+/** The timesheet form's Status. Choosing "Payroll being processed" opens the Process dialog (after
+ *  saving the form's other fields with the stored status); changing a processed month's status
+ *  opens Unlock first. */
+export function TimesheetStatusGate({ timesheetId, mode, savePatch, onCancel, onDone }: {
+  timesheetId: number;
+  mode: 'process' | 'unlock';
+  /** process: the form's fields with the STORED status, saved before the dialog opens. */
+  savePatch?: Record<string, unknown>;
+  onCancel: () => void;
+  onDone: () => void;
+}) {
+  const [lock, setLock] = useState<PayrollLock | null>(null);
+  const started = useRef(false);
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    (async () => {
+      try {
+        if (mode === 'process' && savePatch)
+          await apiRequest(`/api/portal/edit/timesheet/${timesheetId}`, { method: 'PUT', body: JSON.stringify(savePatch) });
+        const l = await fetchPayrollLock(timesheetId);
+        if (!l.installed) { toast.error('The payroll lock is not installed on the database yet.'); onCancel(); return; }
+        if (mode === 'process' && l.locked) { toast.info(`${l.monthLabel} is already processed.`); onDone(); return; }
+        if (mode === 'unlock' && !l.locked) { onDone(); return; }
+        setLock(l);
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : 'Could not open the payroll lock.');
+        onCancel();
+      }
+    })();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!lock) return null;
+  return mode === 'process'
+    ? <ProcessPayrollModal timesheetId={timesheetId} lock={lock} rows={[]} onClose={onCancel} onDone={() => onDone()} />
+    : <UnlockPayrollModal timesheetId={timesheetId} lock={lock} onClose={onCancel} onDone={() => onDone()} />;
+}
+
 export function UnlockPayrollModal({ timesheetId, lock, onClose, onDone }: {
   timesheetId: number;
   lock: PayrollLock;

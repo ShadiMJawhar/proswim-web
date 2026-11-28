@@ -1,5 +1,7 @@
 import { RecordFormPage, type RecordFormConfig } from '../components/RecordFormPage';
 import { getStoredUser } from '../api/portalApi';
+import { TimesheetStatusGate } from '../components/PayrollLock';
+import { PAYROLL_PROCESSING } from '../lib/payrollLock';
 import { CLASS_PERIODS, CLASS_TIMES, coachesOfFormLocation, isoToday, semestersOfFormLocation } from '../lib/groupClasses';
 
 const LOOKUPS = '/api/portal/modules/lookups';
@@ -569,12 +571,15 @@ const MONTHS = MONTH_NAMES.map((label, i) => ({ value: String(i + 1), label }));
 const YEARS = Array.from({ length: 10 }, (_, i) => String(2019 + i))
   .map((v) => ({ value: v, label: v }));
 
+const timesheetLocked = (r: Record<string, unknown> | null | undefined) => r?.PayrollLocked === true;
+
 const timesheet: RecordFormConfig = {
   title: 'Timesheet',
   listPath: '/payroll/timesheets',
   slug: 'timesheet',
   idKey: 'TimesheetID',
-  titleKey: 'TimesheetStatus',
+  // DisplayStatus: a processed (locked) month reads "Payroll being processed"
+  titleKey: 'DisplayStatus',
   heroSlide: 2,
   createDefaults: {
     TimesheetStatus: 'Open',
@@ -587,21 +592,43 @@ const timesheet: RecordFormConfig = {
     {
       title: 'Timesheet',
       fields: [
-        { key: 'TimesheetMonth', label: 'Month', type: 'select', options: MONTHS },
-        { key: 'TimesheetYr', label: 'Year', type: 'select', options: YEARS },
-        { key: 'TimesheetStartDate', label: 'Start Date', type: 'date' },
-        { key: 'TimesheetEndDate', label: 'End Date', type: 'date' },
+        { key: 'TimesheetMonth', label: 'Month', type: 'select', options: MONTHS, lockedWhen: timesheetLocked },
+        { key: 'TimesheetYr', label: 'Year', type: 'select', options: YEARS, lockedWhen: timesheetLocked },
+        { key: 'TimesheetStartDate', label: 'Start Date', type: 'date', lockedWhen: timesheetLocked },
+        { key: 'TimesheetEndDate', label: 'End Date', type: 'date', lockedWhen: timesheetLocked },
+        // "Payroll being processed" = the month is processed and locked. Choosing it opens the Process
+        // dialog (what the final recalculation changes, then lock); leaving it asks for the unlock reason.
         { key: 'TimesheetStatus', label: 'Status', type: 'select', options: [
           { value: 'Open', label: 'Open' },
+          { value: PAYROLL_PROCESSING, label: 'Payroll being processed' },
           { value: 'Closed', label: 'Closed' },
           { value: 'ClosedNoPayment', label: 'Closed. No Payment' },
         ] },
-        { key: 'TimesheetSalaryPercent', label: 'Salary %', type: 'number' },
-        { key: 'TimeSheetCurrencyRate', label: 'USD to LBP Rate', type: 'number' },
+        { key: 'TimesheetSalaryPercent', label: 'Salary %', type: 'number', lockedWhen: timesheetLocked },
+        { key: 'TimeSheetCurrencyRate', label: 'USD to LBP Rate', type: 'number', lockedWhen: timesheetLocked },
         { key: 'TimesheetRemarks', label: 'Remarks', type: 'textarea' },
       ],
     },
   ],
+  afterLoad: (r) => (timesheetLocked(r) && r.DisplayStatus === PAYROLL_PROCESSING ? { TimesheetStatus: PAYROLL_PROCESSING } : undefined),
+  notice: (r) => (timesheetLocked(r)
+    ? `This month is processed and locked${r?.PayrollLockedBy ? ` by ${String(r.PayrollLockedBy)}` : ''}: its month, dates, rate and salary % can't change. To reopen it, choose another status and save; you'll be asked for the reason.`
+    : null),
+  beforeSave: ({ id, form, record, proceed, finish, cancel }) => {
+    const want = String(form.TimesheetStatus ?? '');
+    const locked = timesheetLocked(record);
+    if (!locked && want === PAYROLL_PROCESSING) {
+      // Save the form's other fields with the stored status first, then preview + lock.
+      const savePatch = { ...form, TimesheetStatus: String(record?.TimesheetStatus ?? 'Open') };
+      return <TimesheetStatusGate timesheetId={Number(id)} mode="process" savePatch={savePatch} onCancel={cancel} onDone={finish} />;
+    }
+    const shown = locked && record?.DisplayStatus === PAYROLL_PROCESSING ? PAYROLL_PROCESSING : String(record?.TimesheetStatus ?? '');
+    if (locked && want !== shown && want !== PAYROLL_PROCESSING) {
+      // Leaving a processed month: unlock (with a reason), then save the chosen status.
+      return <TimesheetStatusGate timesheetId={Number(id)} mode="unlock" onCancel={cancel} onDone={() => proceed({ TimesheetStatus: want })} />;
+    }
+    return null;
+  },
 };
 
 // ── Coach attendance (CoachsAttendancesIndividual.aspx) ──────────────────────

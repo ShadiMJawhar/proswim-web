@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Loader2, AlertCircle, Save, Search } from 'lucide-react';
 import { apiRequest, getStoredUser } from '../api/portalApi';
@@ -151,6 +151,22 @@ export interface RecordFormConfig {
   watch?: { url: (form: Record<string, unknown>) => string | null; apply: (res: unknown, form: Record<string, unknown>) => Record<string, unknown> }[];
   /** Client-side check before saving; return an error message to block the save. */
   validate?: (form: Record<string, unknown>) => string | null;
+  /** Keys to change in the form right after an existing record loads (e.g. show a computed status). */
+  afterLoad?: (record: Record<string, unknown>) => Record<string, unknown> | undefined;
+  /** An amber note above the form of an existing record (e.g. "this month is locked"). */
+  notice?: (record: Record<string, unknown> | null) => string | null;
+  /** "Save changes" on an existing record, before the PUT. Return a dialog to hold the save: it gets
+   *  proceed(patch) = run the normal save with `patch` merged into the payload, finish() = leave the
+   *  form as after a save (the dialog did the work itself), cancel() = close the dialog. Return null
+   *  for a normal save. */
+  beforeSave?: (ctx: {
+    id: string;
+    form: Record<string, unknown>;
+    record: Record<string, unknown> | null;
+    proceed: (patch?: Record<string, unknown>) => void;
+    finish: () => void;
+    cancel: () => void;
+  }) => ReactNode | null;
 }
 
 function resolveDefaults(config: RecordFormConfig): Record<string, unknown> {
@@ -183,6 +199,7 @@ export function RecordFormPage({ config }: { config: RecordFormConfig }) {
   const [loading, setLoading] = useState(!isNew || !!duplicateOf);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [gate, setGate] = useState<ReactNode | null>(null);
 
   function hydrate(r: Row, omit: string[] = [], base: Record<string, unknown> = {}) {
     const f: Record<string, unknown> = {};
@@ -235,7 +252,12 @@ export function RecordFormPage({ config }: { config: RecordFormConfig }) {
       return;
     }
     apiRequest<Row>(`/api/portal/edit/${config.slug}/${id}`)
-      .then((r) => { setRecord(r); hydrate(r); })
+      .then((r) => {
+        setRecord(r);
+        hydrate(r);
+        const patch = config.afterLoad?.(r);
+        if (patch) setForm((cur) => ({ ...cur, ...patch }));
+      })
       .catch((e) => setError(e instanceof Error ? e.message : 'Could not load record.'))
       .finally(() => setLoading(false));
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -306,14 +328,26 @@ export function RecordFormPage({ config }: { config: RecordFormConfig }) {
     });
   }, [watchKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function save(action?: { path: (res: Record<string, unknown>, form: Record<string, unknown>) => string }) {
+  async function save(
+    action?: { path: (res: Record<string, unknown>, form: Record<string, unknown>) => string },
+    opts?: { patch?: Record<string, unknown>; skipGate?: boolean },
+  ) {
     setError('');
     const problem = config.validate?.(form);
     if (problem) { setError(problem); toast.error(problem); return; }
+    if (!isNew && id && !opts?.skipGate && config.beforeSave) {
+      const dialog = config.beforeSave({
+        id, form, record,
+        proceed: (patch) => { setGate(null); void save(undefined, { patch, skipGate: true }); },
+        finish: () => { setGate(null); closeOrGo(navigate, config.listPath); },
+        cancel: () => setGate(null),
+      });
+      if (dialog) { setGate(dialog); return; }
+    }
     setSaving(true);
     try {
       // Merge in createDefaults for keys not on the form (proc needs every param).
-      const payload = isNew ? { ...resolveDefaults(config), ...form } : form;
+      const payload = isNew ? { ...resolveDefaults(config), ...form } : { ...form, ...(opts?.patch ?? {}) };
       let res: Record<string, unknown> = {};
       if (isNew) {
         res = (await apiRequest<Record<string, unknown> | undefined>(
@@ -473,6 +507,12 @@ export function RecordFormPage({ config }: { config: RecordFormConfig }) {
           <p className="text-sm text-amber-700">Your account has view-only access, saving is disabled.</p>
         </div>
       )}
+      {!isNew && config.notice?.(record) && (
+        <div data-testid="record-notice" className="bg-amber-50 border border-amber-200 rounded-xl p-3 mb-4">
+          <p className="text-sm text-amber-800">{config.notice(record)}</p>
+        </div>
+      )}
+      {gate}
 
       <div className="space-y-4">
         {config.sections.map((sec) => (
