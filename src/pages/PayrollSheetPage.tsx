@@ -20,7 +20,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from '
 import { useUrlParam } from '../lib/urlState';
 import { createPortal } from 'react-dom';
 import { useParams, Link } from 'react-router-dom';
-import { Loader2, AlertCircle, RefreshCw, Save, Download, X, Check, History, UserCog, ChevronRight, SquarePen, Columns3, RotateCcw } from 'lucide-react';
+import { Loader2, AlertCircle, RefreshCw, Save, Download, X, Check, History, UserCog, ChevronRight, SquarePen, Columns3, RotateCcw, Info } from 'lucide-react';
 import { apiRequest, getStoredUser } from '../api/portalApi';
 import { PageHero } from '../components/PageHero';
 import { PickerPanel } from '../components/PickerPanel';
@@ -82,6 +82,31 @@ const liveNet = (r: Row, v: (f: string) => number): { net: number; sub: number }
     : Math.round(v('PayrollSalary') + v('PayrollBonus') - (loans + v('PayrollPenalty')) + hrs * f);
   return { net, sub: net + loans };
 };
+
+// Where each adjustment comes from. P_TimeSheet_Payroll_RefreshFromHR rebuilds
+// them from these tables, so they are shown read-only on the sheet and the API
+// keeps the stored values on save (user decision 2026-11-27: edits here were
+// silently replaced by the next "Re-Calculate from HR").
+const ADJ_SOURCE: Record<string, string> = {
+  PayrollBonus: 'From Bonus add-ons due this month. Change the add-on, then Re-Calculate from HR.',
+  PayrollPenalty: 'From Penalty add-ons due this month and Coach Attendance (absence) deductions in this period. Change them there, then Re-Calculate from HR.',
+  PayrollLoansShort: 'Advance: expenses given to this coach between the sheet\'s start and end dates. Change the expense, then Re-Calculate from HR.',
+  PayrollLoansLong: 'From LongLoan add-ons due this month. Change the add-on, then Re-Calculate from HR.',
+};
+
+const TOTAL_RULE = {
+  subtotal: 'SubTotal = Salary + Bonus − Penalty + Tot. Priv. (all sections, Rate × Cnt).',
+  net: 'Net2Pay = SubTotal − Advance − Loans (0 when the coach is marked NoWork).',
+};
+
+// Small "how is this calculated" icon next to a header; the rule shows on hover.
+function HowTip({ text }: { text: string }) {
+  return (
+    <span title={text} aria-label={text} className="inline-flex cursor-help align-middle text-slate-400 hover:text-[#1e5c97]">
+      <Info className="size-3.5" />
+    </span>
+  );
+}
 
 // label, field, sign(- means it reduces net) for the adjustment columns
 const ADJUSTMENTS: [string, string, 1 | -1, string][] = [
@@ -377,9 +402,7 @@ export function PayrollSheetPage() {
   }
 
   // ── shared cell styles ──────────────────────────────────────────────────
-  const numInput =
-    'w-[4.6em] rounded-md border border-slate-200 bg-white px-1.5 py-1 text-[length:inherit] text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1e5c97]/40 disabled:bg-slate-50';
-  const th = 'px-1.5 py-2 font-semibold';
+  const th ='px-1.5 py-2 font-semibold';
   const subTh = 'px-1.5 pb-1.5 text-[10px] font-semibold text-slate-400 normal-case tracking-normal';
   const CurStack = ({ v, cls = '' }: { v: Record<Cur, number>; cls?: string }) => (
     <div className={`leading-tight tabular-nums ${cls}`}>
@@ -515,10 +538,10 @@ export function PayrollSheetPage() {
                 ))}
                 {cols.totPriv && <th rowSpan={twoRowHeader ? 2 : 1} className={`${th} px-2 text-right border-l border-slate-200`}><SortBtn k="totPriv">Tot. Priv.</SortBtn></th>}
                 {ADJUSTMENTS.filter(([, , , k]) => cols[k]).map(([label, f], i) => (
-                  <th key={f} rowSpan={twoRowHeader ? 2 : 1} className={`${th} text-right ${i === 0 ? 'border-l border-slate-200' : ''}`}><SortBtn k={f}>{label}</SortBtn></th>
+                  <th key={f} rowSpan={twoRowHeader ? 2 : 1} className={`${th} text-right ${i === 0 ? 'border-l border-slate-200' : ''}`}><span className="inline-flex items-center gap-1"><SortBtn k={f}>{label}</SortBtn><HowTip text={ADJ_SOURCE[f]} /></span></th>
                 ))}
-                {cols.subtotal && <th rowSpan={twoRowHeader ? 2 : 1} className={`${th} px-2 text-right border-l border-slate-200`}><SortBtn k="subtotal">SubTotal</SortBtn></th>}
-                {cols.net && <th rowSpan={twoRowHeader ? 2 : 1} className={`${th} px-2 text-right`}><SortBtn k="net">Net2Pay</SortBtn></th>}
+                {cols.subtotal && <th rowSpan={twoRowHeader ? 2 : 1} className={`${th} px-2 text-right border-l border-slate-200`}><span className="inline-flex items-center gap-1"><SortBtn k="subtotal">SubTotal</SortBtn><HowTip text={TOTAL_RULE.subtotal} /></span></th>}
+                {cols.net && <th rowSpan={twoRowHeader ? 2 : 1} className={`${th} px-2 text-right`}><span className="inline-flex items-center gap-1"><SortBtn k="net">Net2Pay</SortBtn><HowTip text={TOTAL_RULE.net} /></span></th>}
                 {cols.paid && <th rowSpan={twoRowHeader ? 2 : 1} className={`${th} text-center`}><SortBtn k="paid">Paid</SortBtn></th>}
                 {cols.nowork && <th rowSpan={twoRowHeader ? 2 : 1} className={`${th} text-center`}><SortBtn k="nowork">NoWork</SortBtn></th>}
               </tr>
@@ -584,9 +607,8 @@ export function PayrollSheetPage() {
                       </td>
                     )}
                     {ADJUSTMENTS.filter(([, , , k]) => cols[k]).map(([, f, sign], i) => (
-                      <td key={f} className={`px-1.5 py-1 text-right ${i === 0 ? 'border-l border-slate-100' : ''} ${sign < 0 ? 'bg-rose-50/50' : 'bg-emerald-50/40'}`}>
-                        <NumBox disabled={!canEdit} value={val(r, f)} onChange={(n) => edit(id, f, n)} allowNegative
-                          className={`${numInput} ${sign < 0 ? 'text-rose-700' : 'text-emerald-700'}`} />
+                      <td key={f} title={ADJ_SOURCE[f]} className={`px-2 py-1 text-right tabular-nums font-medium ${i === 0 ? 'border-l border-slate-100' : ''} ${sign < 0 ? 'bg-rose-50/50 text-rose-700' : 'bg-emerald-50/40 text-emerald-700'}`}>
+                        {money(num(r, f))}
                       </td>
                     ))}
                     {cols.subtotal && (
@@ -833,13 +855,16 @@ function CoachCard({
           {/* adjustments on one row */}
           <div className="grid grid-cols-4 gap-2">
             {ADJUSTMENTS.map(([al, f, sign]) => (
-              <div key={f}>
-                <label className={label}>{al}{sign < 0 ? ' −' : ' +'}</label>
-                <NumBox disabled={!canEdit} value={v(f)} onChange={(n) => setF(f, n)} allowNegative
-                  className={`${box} mt-0.5 ${sign < 0 ? 'text-rose-700' : 'text-emerald-700'}`} />
+              <div key={f} title={ADJ_SOURCE[f]}>
+                <label className={`${label} inline-flex items-center gap-1`}>{al}{sign < 0 ? ' −' : ' +'} <HowTip text={ADJ_SOURCE[f]} /></label>
+                <div className={`${box} mt-0.5 bg-slate-50 ${sign < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>{money(num(active, f))}</div>
               </div>
             ))}
           </div>
+          <p className="text-[11px] text-slate-400 -mt-1">
+            Bonus and Loans come from Add-ons, Penalty from Add-ons and Coach Attendance (absences), Advance from Expenses given in this period.
+            Change them there, then Re-Calculate from HR.
+          </p>
 
           {/* disciplines: Rate × Cnt = Total */}
           <div className="rounded-lg border border-slate-100">
