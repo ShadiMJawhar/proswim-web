@@ -41,6 +41,10 @@ export interface ColumnDef {
   /** Hide the column for the current filters / user type, e.g. the legacy
    *  Due report hiding Phone/Total/Paid/OnHold outside the user's location. */
   hiddenWhen?: (values: FilterValues, role: string) => boolean;
+  /** Header computed from the filters of the last search (e.g. the add-ons
+   *  list's Pay 1/2/3 = the From date's month and the next two). An empty
+   *  result keeps `label`. */
+  labelFrom?: (values: FilterValues) => string;
 }
 
 export type FilterValues = Record<string, string | number | boolean>;
@@ -403,7 +407,12 @@ export function ModuleListPage({ config }: { config: ModuleConfig }) {
   }
 
   const loadedOnce = useRef(false);
+  // Filters of the last search: computed headers (ColumnDef.labelFrom) follow
+  // the data on screen, not filters edited but not searched yet.
+  const [appliedValues, setAppliedValues] = useState(values);
+  const columns = config.columns.map((c) => (c.labelFrom ? { ...c, label: c.labelFrom(appliedValues) || c.label } : c));
   function load(v = values, keepPage = false) {
+    setAppliedValues(v);
     setLoading(true);
     setError('');
     apiRequest<Row[]>(`${config.endpoint}${config.endpoint.includes('?') ? '&' : '?'}${buildQuery(v)}`)
@@ -456,7 +465,7 @@ export function ModuleListPage({ config }: { config: ModuleConfig }) {
   // Phone columns (a key or label with "phone") render as WhatsApp / copy links.
   const isPhoneCol = (c: ColumnDef) => /phone/i.test(c.key) || /^phone\b/i.test(c.label ?? '');
   const defaultShown = (c: ColumnDef) => !c.extra && !c.group;
-  const visibleCols = config.columns.filter((c) => groupAllowed(c) && (!pickable(c) || colPrefs.isShown(c.key, defaultShown(c)))
+  const visibleCols = columns.filter((c) => groupAllowed(c) && (!pickable(c) || colPrefs.isShown(c.key, defaultShown(c)))
     && !c.hiddenWhen?.(values, userRole));
   // Action buttons first (user, 2026-10-24): the Edit pencil and the action
   // columns ("_" keys: Pay, Sessions, Take, Schedule…) lead every row. Payroll
@@ -466,9 +475,9 @@ export function ModuleListPage({ config }: { config: ModuleConfig }) {
     ? [...visibleCols.filter((c) => c.key.startsWith('_')), ...visibleCols.filter((c) => !c.key.startsWith('_'))]
     : visibleCols;
   const pickerSections: PickerSection[] = [
-    { title: 'Columns', columns: config.columns.filter((c) => pickable(c) && !c.extra && !c.group) },
-    { title: 'More columns', columns: config.columns.filter((c) => pickable(c) && c.extra && !c.group) },
-    ...groups.map((g) => ({ title: g.label, columns: config.columns.filter((c) => pickable(c) && c.group === g.key) })),
+    { title: 'Columns', columns: columns.filter((c) => pickable(c) && !c.extra && !c.group) },
+    { title: 'More columns', columns: columns.filter((c) => pickable(c) && c.extra && !c.group) },
+    ...groups.map((g) => ({ title: g.label, columns: columns.filter((c) => pickable(c) && c.group === g.key) })),
   ].map((sec) => ({ title: sec.title, columns: sec.columns.map((c) => ({ key: c.key, label: c.label, shown: colPrefs.isShown(c.key, defaultShown(c)) })) }));
   const showTotal = (c: ColumnDef) => (c.total || !!c.totalBy) && roleOk(c.totalRoles);
   const hasTotals = cols.some(showTotal);

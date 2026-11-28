@@ -196,6 +196,17 @@ const timesheets: ModuleConfig = {
 
 // ── Addons (TimesheetsAddonsList.aspx) ───────────────────────────────────────
 
+// P_TimeSheet_Addons_Select fills Pay1/Pay2/Pay3 with what each add-on pays in
+// the From date's month and the next two (not the add-on's own installments
+// 1-3), so the headers name those months (user, 2026-11-27).
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const payMonth = (offset: number) => (v: Record<string, unknown>): string => {
+  const m = /^(\d{4})-(\d{2})/.exec(String(v.dateFrom ?? ''));
+  if (!m) return '';
+  const d = new Date(Number(m[1]), Number(m[2]) - 1 + offset, 1);
+  return `${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+};
+
 const addons: ModuleConfig = {
   title: 'Payroll Add-ons',
   subtitle: 'Bonuses, long loans and penalties',
@@ -218,9 +229,9 @@ const addons: ModuleConfig = {
     { key: 'AddonType', label: 'Type' },
     { key: 'AddonCurrency', label: 'Curr' },
     { key: 'AddonAmount', label: 'Amount', format: 'money', total: true },
-    { key: 'Pay1', label: 'Pay 1', format: 'money' },
-    { key: 'Pay2', label: 'Pay 2', format: 'money' },
-    { key: 'Pay3', label: 'Pay 3', format: 'money' },
+    { key: 'Pay1', label: 'Pay 1', format: 'money', labelFrom: payMonth(0) },
+    { key: 'Pay2', label: 'Pay 2', format: 'money', labelFrom: payMonth(1) },
+    { key: 'Pay3', label: 'Pay 3', format: 'money', labelFrom: payMonth(2) },
   ],
 };
 
