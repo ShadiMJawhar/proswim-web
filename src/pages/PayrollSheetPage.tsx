@@ -112,14 +112,14 @@ type SrcPeriod = { month: number; year: number; start: string | null; end: strin
 type SrcMap = Record<number, Record<string, SrcItem[]>>;
 // An amount a Site Master fixed for the month ("payroll only", user decision 2026-11-30):
 // payroll uses it instead of the records' total, the records are not changed, and it
-// stays through recalculations. Only the Advance can be fixed.
+// stays through recalculations. Bonus, Penalty, Advance and Loans can each be fixed.
 type FixedAmount = {
   PayrollID: number; FieldName: string; Amount: number; RecordsAmount: number | null;
   Reason: string | null; SetAt: string | null; SetByName: string | null;
 };
 type FixedMap = Record<number, Record<string, FixedAmount>>;
 type FixMode = 'edit' | 'remove';
-const FIXABLE = 'PayrollLoansShort';
+const FIXABLE = new Set(['PayrollBonus', 'PayrollPenalty', 'PayrollLoansShort', 'PayrollLoansLong']);
 const dmyhm = (v: string | null | undefined) => {
   const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(v ?? '');
   return m ? `${m[3]}/${m[2]}/${m[1]} ${m[4]}:${m[5]}` : '';
@@ -275,7 +275,7 @@ function AdjBreakdown({ row, col, label, items, period, fixed, onFix }: {
             className="rounded-md border border-rose-200 bg-white px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50">
             Remove
           </button>
-          <span className="text-[11px] text-slate-400">For this month's payroll only. The expense records stay as they are.</span>
+          <span className="text-[11px] text-slate-400">For this month's payroll only. The records stay as they are.</span>
         </div>
       ) : (
         <p className="mt-2 text-[11px] text-slate-400">To change it, edit the record (link opens a new tab), then press Re-Calculate from HR.</p>
@@ -284,22 +284,26 @@ function AdjBreakdown({ row, col, label, items, period, fixed, onFix }: {
   );
 }
 
-// Edit or remove what this month's payroll deducts as Advance for one coach. Payroll only:
-// the expense records are not changed, and the amount stays through recalculations.
-function FixAdvanceModal({ row, mode, items, fixed, onDone, onClose }: {
-  row: Row; mode: FixMode; items: SrcItem[]; fixed?: FixedAmount;
+// Edit or remove what this month's payroll uses as Bonus, Penalty, Advance or Loans for one
+// coach. Payroll only: the records are not changed, and the amount stays through recalculations.
+function FixAmountModal({ row, col, label, sign, mode, items, fixed, onDone, onClose }: {
+  row: Row; col: string; label: string; sign: 1 | -1; mode: FixMode; items: SrcItem[]; fixed?: FixedAmount;
   onDone: (patch: Row, message: string) => void; onClose: () => void;
 }) {
   const id = num(row, 'PayrollID');
   const cur = curOf(row);
-  const stored = num(row, FIXABLE);
+  const stored = num(row, col);
   const records = Math.round(items.reduce((t, i) => t + (Number(i.Amount) || 0), 0));
   const [amount, setAmount] = useState(mode === 'remove' ? 0 : stored);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
-  const diff = stored - amount;   // what the net gains (+) or loses (-)
+  const netChange = sign * (amount - stored);   // a bonus adds to the net, the other three take from it
   const noWork = row.PayrollIndivNoWork === true;
+  const low = label.toLowerCase();
+  const isAdvance = col === 'PayrollLoansShort';
+  const noun = isAdvance ? 'expense' : 'record';
+  const verb = sign > 0 ? 'adds' : 'deducts';
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !busy) onClose(); };
@@ -312,9 +316,9 @@ function FixAdvanceModal({ row, mode, items, fixed, onDone, onClose }: {
     setErr('');
     try {
       const res = await apiRequest<{ row?: Row }>(`/api/portal/payroll/rows/${id}/fixed-amount`, {
-        method: 'PUT', body: JSON.stringify({ field: FIXABLE, amount: value, reason }),
+        method: 'PUT', body: JSON.stringify({ field: col, amount: value, reason }),
       });
-      onDone(res.row ?? {}, value === null ? 'Advance follows the records again.' : value === 0 ? 'Advance removed for this month.' : 'Advance updated for this month.');
+      onDone(res.row ?? {}, value === null ? `${label} follows the records again.` : value === 0 ? `${label} removed for this month.` : `${label} updated for this month.`);
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Could not save.');
     } finally {
@@ -327,19 +331,24 @@ function FixAdvanceModal({ row, mode, items, fixed, onDone, onClose }: {
       <form data-testid="fix-dialog" className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl" onMouseDown={(e) => e.stopPropagation()}
         onSubmit={(e) => { e.preventDefault(); if (!busy) send(amount); }}>
         <div className="mb-3 flex items-center justify-between">
-          <p className="text-sm font-bold text-slate-800">{mode === 'remove' ? 'Remove the advance for this month' : 'Advance for this month'}</p>
+          <p className="text-sm font-bold text-slate-800">{mode === 'remove' ? `Remove the ${low} for this month` : `${label} for this month`}</p>
           <button type="button" onClick={onClose} disabled={busy} title="Close"><X className="size-4 text-slate-400 hover:text-slate-600" /></button>
         </div>
         <p className="text-sm font-semibold text-slate-800">{str(row, 'CoachFullName')}</p>
         <p className="mb-3 text-xs text-slate-500">Payroll {tsLabel(row)}</p>
 
         <div className="mb-3 rounded-xl border border-slate-100 bg-slate-50 p-2.5 text-xs text-slate-600">
-          {items.length === 0 ? <p>No expense records in this period.</p> : (
+          {items.length === 0 ? <p>No records behind it this month, so the records give 0.</p> : (
             <>
-              <p className="mb-1 font-semibold text-slate-700">{items.length === 1 ? 'It comes from one expense:' : `It comes from ${items.length} expenses:`}</p>
+              <p className="mb-1 font-semibold text-slate-700">{items.length === 1 ? `It comes from one ${noun}:` : `It comes from ${items.length} ${noun}s:`}</p>
               {items.map((it) => (
-                <p key={it.RefId} className="flex justify-between gap-2">
-                  <span>{dmy(it.RefDate)} · {it.Label ?? 'Expense'} #{it.RefId}{it.EnteredBy ? ` · entered by ${it.EnteredBy.trim()}` : ''}</span>
+                <p key={`${it.Kind}-${it.RefId}-${it.Installment ?? ''}`} className="flex justify-between gap-2">
+                  <span>
+                    {dmy(it.RefDate)} · {it.Kind === 'Expense' ? (it.Label ?? 'Expense') : SRC_NAME[it.Kind]} #{it.RefId}
+                    {it.Kind === 'Add-on' && it.Installment ? ` · installment ${it.Installment}` : ''}
+                    {it.Kind === 'Attendance' && it.Label ? ` · ${it.Label}` : ''}
+                    {it.EnteredBy ? ` · entered by ${it.EnteredBy.trim()}` : ''}
+                  </span>
                   <span className="tabular-nums font-semibold">{amt(it.Amount)}</span>
                 </p>
               ))}
@@ -350,12 +359,14 @@ function FixAdvanceModal({ row, mode, items, fixed, onDone, onClose }: {
 
         {mode === 'edit' ? (
           <label className="mb-3 block text-xs font-semibold text-slate-600">
-            Payroll deducts this month ({sym(cur)})
+            Payroll {verb} this month ({sym(cur)})
             <NumBox value={amount} onChange={(n) => setAmount(Math.round(n))} disabled={busy}
               className="mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-right text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1e5c97]/40" />
           </label>
         ) : (
-          <p className="mb-3 text-sm text-slate-700">Payroll will deduct <b>nothing</b> as advance for this coach this month.</p>
+          <p className="mb-3 text-sm text-slate-700">
+            {sign > 0 ? <>Payroll will add <b>no</b> {low} for this coach this month.</> : <>Payroll will deduct <b>nothing</b> as {low} for this coach this month.</>}
+          </p>
         )}
         <label className="mb-3 block text-xs font-semibold text-slate-600">
           Reason (optional)
@@ -365,19 +376,22 @@ function FixAdvanceModal({ row, mode, items, fixed, onDone, onClose }: {
 
         <p data-testid="fix-effect" className="mb-1 text-xs text-slate-600">
           {noWork ? 'This coach is marked No work, so the net stays 0.'
-            : diff === 0 ? 'Net to pay does not change.'
-              : `Net to pay goes ${diff > 0 ? 'up' : 'down'} by ${sym(cur)} ${money(Math.abs(diff))}.`}
+            : netChange === 0 ? 'Net to pay does not change.'
+              : `Net to pay goes ${netChange > 0 ? 'up' : 'down'} by ${sym(cur)} ${money(Math.abs(netChange))}.`}
         </p>
         <p className="text-[11px] text-slate-400">
-          Only this month's payroll changes. The expense stays as it is in the Expenses list and on its cash delivery.
-          The amount is kept through recalculations until it is changed here.
+          Only this month's payroll changes.{' '}
+          {isAdvance ? 'The expense stays as it is in the Expenses list and on its cash delivery.'
+            : col === 'PayrollLoansLong' ? "The loan add-on is not changed: its schedule still shows this month's installment, so change the add-on to collect the rest later."
+              : 'The add-ons and absences behind it are not changed.'}
+          {' '}The amount is kept through recalculations until it is changed here.
         </p>
         {err && <p data-testid="fix-error" className="mt-2 rounded-lg border border-red-200 bg-red-50 px-2 py-1.5 text-xs text-red-700">{err}</p>}
 
         <div className="mt-4 flex flex-wrap justify-end gap-2">
           {fixed && (
             <button type="button" data-testid="fix-back" disabled={busy} onClick={() => send(null)}
-              title="Drop the fixed amount: payroll deducts the records' total again"
+              title="Drop the fixed amount: payroll uses the records' total again"
               className="mr-auto rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50">
               Use the records again ({money(records)})
             </button>
@@ -386,7 +400,7 @@ function FixAdvanceModal({ row, mode, items, fixed, onDone, onClose }: {
             className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50">Cancel</button>
           {mode === 'edit' && stored !== 0 && (
             <button type="button" data-testid="fix-zero" disabled={busy} onClick={() => send(0)}
-              title="Payroll deducts nothing as advance for this coach this month"
+              title={`Payroll ${verb} nothing as ${low} for this coach this month`}
               className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50">
               Remove for this month
             </button>
@@ -518,7 +532,7 @@ export function PayrollSheetPage() {
   // Amounts fixed for the month, and whether the database part for them is installed.
   const [fixed, setFixed] = useState<FixedMap>({});
   const [canFix, setCanFix] = useState(false);
-  const [fixing, setFixing] = useState<{ payrollId: number; mode: FixMode } | null>(null);
+  const [fixing, setFixing] = useState<{ payrollId: number; field: string; mode: FixMode } | null>(null);
   function loadSources() {
     apiRequest<{ period: SrcPeriod; items: SrcItem[]; fixedAmounts?: FixedAmount[]; canFixAmounts?: boolean }>(`/api/portal/payroll/sheet/${timesheetId}/sources`)
       .then((d) => {
@@ -726,12 +740,12 @@ export function PayrollSheetPage() {
   const locked = !!lock?.locked;
   const canEditNumbers = canEdit && !locked;
   const isSiteMaster = isSiteMasterUser();
-  // Fixing the Advance for the month: a Site Master, on an open and unlocked sheet, for a row
-  // that is not Paid. The API applies the same rules.
+  // Fixing Bonus / Penalty / Advance / Loans for the month: a Site Master, on an open and
+  // unlocked sheet, for a row that is not Paid. The API applies the same rules.
   const sheetClosed = (lock?.status ?? '').toLowerCase() === 'closed';
   const fixFor = (r: Row, f: string): ((mode: FixMode) => void) | undefined =>
-    canFix && isSiteMaster && canEdit && !locked && !sheetClosed && f === FIXABLE && r.PayrollIndivPaid !== true
-      ? (mode) => setFixing({ payrollId: num(r, 'PayrollID'), mode })
+    canFix && isSiteMaster && canEdit && !locked && !sheetClosed && FIXABLE.has(f) && r.PayrollIndivPaid !== true
+      ? (mode) => setFixing({ payrollId: num(r, 'PayrollID'), field: f, mode })
       : undefined;
 
   function exportCsv() {
@@ -1079,12 +1093,16 @@ export function PayrollSheetPage() {
 
       {fixing && (() => {
         const fr = rows.find((x) => num(x, 'PayrollID') === fixing.payrollId);
-        return fr ? (
-          <FixAdvanceModal
+        const adj = ADJUSTMENTS.find(([, fld]) => fld === fixing.field);
+        return fr && adj ? (
+          <FixAmountModal
             row={fr}
+            col={fixing.field}
+            label={adj[0]}
+            sign={adj[2]}
             mode={fixing.mode}
-            items={sources[fixing.payrollId]?.[FIXABLE] ?? []}
-            fixed={fixed[fixing.payrollId]?.[FIXABLE]}
+            items={sources[fixing.payrollId]?.[fixing.field] ?? []}
+            fixed={fixed[fixing.payrollId]?.[fixing.field]}
             onClose={() => setFixing(null)}
             onDone={(patch, message) => {
               // Only this row changes; unsaved hours on other rows stay as typed.
@@ -1352,7 +1370,7 @@ function CoachCard({
           </div>
           <p className="text-[11px] text-slate-400 -mt-1">
             Bonus and Loans come from Add-ons, Penalty from Add-ons and Coach Attendance (absences), Advance from Expenses given in this period.
-            Change them there, then Re-Calculate from HR. A Site Master can also set what this month's payroll deducts as Advance: point at the amount.
+            Change them there, then Re-Calculate from HR. A Site Master can also fix any of the four for this month only: click the amount.
           </p>
 
           {/* disciplines: Rate × Cnt = Total */}
