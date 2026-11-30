@@ -3,11 +3,11 @@
 // progress. Slot and coach remarks are the legacy tbl_Remarks rows
 // ('TimePrivate' / 'CoachPrivate'), edited inline instead of the Remarks.aspx popup.
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Loader2, AlertCircle, Search, ChevronLeft, ChevronRight, Pause, StickyNote, Phone,
-  CreditCard, Package, MessageSquarePlus, Plus, X,
+  CreditCard, Package, MessageSquarePlus, Plus, X, Move, CheckCircle2, XCircle,
 } from 'lucide-react';
 import { apiRequest, getStoredUser } from '../api/portalApi';
 import { useUrlState, useUrlPatch } from '../lib/urlState';
@@ -15,7 +15,7 @@ import { useRefreshOnFocus } from '../lib/refreshOnFocus';
 import { useZoomPref, ZoomControl } from '../components/ZoomControl';
 import { PhoneText, PhoneModeToggle } from '../components/PhoneLink';
 import { DateInput } from '../components/DateInput';
-import { fmtDate as toDMY } from '../lib/dates';
+import { fmtDate as toDMY, toDate } from '../lib/dates';
 import { PageHero } from '../components/PageHero';
 import { toast } from '../components/Toast';
 
@@ -32,6 +32,40 @@ interface RemarkTarget {
   id: number;
   title: string;
   initial: string;
+}
+
+// ── Move sessions by drag and drop (2026-11-29) ─────────────────────────────
+// Off until "Move sessions" is ticked. A drop moves ONE session to another day
+// or time of the same coach: only its date and time change. The API first says
+// whether the coach is free there (move-check), the user confirms, and the save
+// (move) repeats the same checks.
+interface DragInfo {
+  sessionId: number;
+  packageId: number;
+  coachId: number;
+  date: string;      // PrivateSessionDate as the grid has it
+  time: string;
+  student: string;
+}
+interface MoveTarget extends DragInfo {
+  coachName: string;
+  toDate: string;
+  toTime: string;
+}
+interface MoveCheck {
+  canMove: boolean;
+  reason: string | null;
+  stale?: boolean;
+  warnings?: string[];
+}
+interface MoveApi {
+  on: boolean;
+  drag: DragInfo | null;
+  over: string | null;                       // cell under the pointer: coachId|date|time
+  start: (info: DragInfo) => void;
+  end: () => void;
+  hover: (key: string | null) => void;
+  drop: (coach: { name: string; id: number }, date: string, time: string) => void;
 }
 
 const s = (v: unknown) => (v == null ? '' : String(v));
@@ -82,6 +116,24 @@ function mergedBorder(sessions: Row[]): React.CSSProperties {
   const activeCnt = sessions.filter((x) => !s(x.PrivateSessionState).toLowerCase().includes('canc')).length;
   const color = activeCnt >= 2 ? '#e60650' : activeCnt === 1 ? '#7cdd25' : '#aabd04';
   return { border: `6px solid ${color}` };
+}
+
+// Why a session box can't be dragged ('' = it can). The API applies the same rules.
+function whyNotMovable(r: Row): string {
+  const state = s(r.PrivateSessionState);
+  if (state.toLowerCase() === 'frommakeup') return 'This is a make-up. Change it on the package.';
+  if (state.toLowerCase() !== 'regular') return `This session is "${state}". Only regular sessions can be moved.`;
+  if (r.PrivateSessionAttended === true) return 'Attended sessions can not be moved.';
+  const mk = s(r.PrivateSessionMkupDate);
+  if (mk && new Date(mk).getFullYear() > 1990) return 'This session has a make-up. Change it on the package.';
+  const status = s(r.packageStatus).toLowerCase();
+  if (status && status !== 'active' && status !== 'freeze') return `The package is ${s(r.packageStatus)}.`;
+  return '';
+}
+
+function fmtSlot(dateStr: string, time: string): string {
+  const day = toDate(dateStr.slice(0, 10));
+  return day ? `${DOW[day.getDay()]} ${toDMY(day)} · ${time}` : `${dateStr.slice(0, 10)} · ${time}`;
 }
 
 function fmtISO(d: Date): string {
@@ -161,6 +213,12 @@ export function PrSchedulePage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [remarkEdit, setRemarkEdit] = useState<RemarkTarget | null>(null);
+  // Move sessions: always off when the page opens, so nothing is dragged by accident.
+  const [moveMode, setMoveMode] = useState(false);
+  const [drag, setDrag] = useState<DragInfo | null>(null);
+  const [dragOver, setDragOver] = useState<string | null>(null);
+  const [pendingMove, setPendingMove] = useState<MoveTarget | null>(null);
+  const dragRef = useRef<DragInfo | null>(null);
 
   // Legacy _AccessReadOnly: guests, and 'user' accounts looking at a location
   // other than their own, get a view-only schedule (no package / payment /
@@ -170,6 +228,8 @@ export function PrSchedulePage() {
   // so a superuser always had full actions on whatever location was selected.
   const readOnly = isGuest || (userType === 'user' && locationId !== ownLocation);
   const canAddNew = !readOnly && canSave;
+  const canMove = !readOnly && canSave;
+  const moveOn = moveMode && canMove;
 
   useEffect(() => {
     apiRequest<{ locations: typeof locations }>('/api/portal/students/lookups')
@@ -189,9 +249,10 @@ export function PrSchedulePage() {
       .catch(() => {});
   }, [locationId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const load = useCallback((from: string, to: string) => {
+  const load = useCallback((from: string, to: string, quiet = false) => {
     if (!from || !to) return;
-    setLoading(true);
+    // quiet: keep the grid on screen (and the scroll position) while it refreshes.
+    if (!quiet) setLoading(true);
     setError('');
     const q = new URLSearchParams({
       dateFrom: from, dateTo: to,
@@ -220,9 +281,12 @@ export function PrSchedulePage() {
   useRefreshOnFocus(() => { if (dateFrom && dateTo) load(dateFrom, dateTo); });
 
   function shiftWeek(offset: number) {
-    const from = offset === 0 ? mondayOfWeek(new Date()) : new Date(new Date(dateFrom).getTime() + offset * 7 * 86400000);
+    // Calendar-day arithmetic in local time: new Date('yyyy-mm-dd') is UTC midnight,
+    // which made "next week" start on a Sunday for anyone west of UTC.
+    const cur = toDate(dateFrom) ?? new Date();
+    const from = offset === 0 ? mondayOfWeek(new Date()) : new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() + offset * 7);
     const f = fmtISO(from);
-    const t = fmtISO(new Date(from.getTime() + 5 * 86400000));
+    const t = fmtISO(new Date(from.getFullYear(), from.getMonth(), from.getDate() + 5));
     // A date change reloads through the effect above; "This week" on the
     // current week still reloads, like the legacy button.
     if (f === dateFrom && t === dateTo) load(f, t);
@@ -298,6 +362,26 @@ export function PrSchedulePage() {
       toast.error(e instanceof Error ? e.message : 'Could not save the remark.');
     }
   }
+
+  const move: MoveApi = {
+    on: moveOn,
+    drag,
+    over: dragOver,
+    // The page changes on the next tick: changing it inside dragstart can cancel the
+    // drag in Chrome. If the drag already ended by then, nothing is shown.
+    start: (info) => {
+      dragRef.current = info;
+      window.setTimeout(() => { if (dragRef.current === info) setDrag(info); }, 0);
+    },
+    end: () => { dragRef.current = null; setDrag(null); setDragOver(null); },
+    hover: setDragOver,
+    drop: (coach, date, time) => {
+      const d = dragRef.current;
+      dragRef.current = null; setDrag(null); setDragOver(null);
+      if (!d || d.coachId !== coach.id || (d.date === date && d.time === time)) return;
+      setPendingMove({ ...d, coachName: coach.name, toDate: date, toTime: time });
+    },
+  };
 
   const todayISO = fmtISO(new Date());
   const selectCls =
@@ -402,6 +486,17 @@ export function PrSchedulePage() {
           <input type="checkbox" checked={freeTimes} onChange={(e) => setFreeTimes(e.target.checked)} className="accent-[#1e5c97]" />
           Free Times
         </label>
+        {canMove && (
+          <label
+            title="Turn on to drag a session to another day or time of the same coach"
+            className={`flex items-center gap-1 text-xs select-none px-2 py-1 rounded-lg border ${
+              moveMode ? 'border-[#1e5c97] bg-[#e8f0f8] text-[#1e5c97] font-semibold' : 'border-transparent text-slate-500'
+            }`}
+          >
+            <input type="checkbox" data-testid="move-toggle" checked={moveMode} onChange={(e) => setMoveMode(e.target.checked)} className="accent-[#1e5c97]" />
+            <Move className="size-3.5" /> Move sessions
+          </label>
+        )}
         <button type="submit" className="rounded-lg bg-[#1e5c97] text-white text-xs font-semibold px-4 py-1.5 hover:bg-[#17497a]">
           Search
         </button>
@@ -413,6 +508,16 @@ export function PrSchedulePage() {
         <div className="flex items-center gap-2 bg-red-50 border border-red-100 rounded-xl p-3 mb-3">
           <AlertCircle className="size-4 text-red-500 shrink-0" />
           <p className="text-sm text-red-600">{error}</p>
+        </div>
+      )}
+
+      {moveOn && (
+        <div data-testid="move-hint" className="bg-[#e8f0f8] border border-[#c5d8ec] rounded-xl p-3 mb-3">
+          <p className="text-xs text-[#1e5c97]">
+            <b>Move sessions is on.</b> Drag a session to another day or time of the same coach. You are told whether the
+            coach is free at that time and asked to confirm before anything is saved. Only that session's day and time
+            change. Tick Free Times to see more empty times.
+          </p>
         </div>
       )}
 
@@ -431,7 +536,8 @@ export function PrSchedulePage() {
       ) : data && coachList.length === 0 ? (
         <div className="text-center py-16 text-slate-400 text-sm">No data for this week.</div>
       ) : data && (
-        <div className="overflow-x-auto rounded-2xl border border-slate-200 shadow-sm text-zoom" style={zoomPref.style}>
+        // While moving is on, a drag must never turn into a text selection.
+        <div className={`overflow-x-auto rounded-2xl border border-slate-200 shadow-sm text-zoom ${moveOn ? 'select-none' : ''}`} style={zoomPref.style}>
           <table className="w-full text-xs border-collapse" style={{ minWidth: `${120 + days.length * 190}px` }}>
             <tbody>
               {coachList.map((coach) => {
@@ -457,6 +563,7 @@ export function PrSchedulePage() {
                     onPhone={showPhone}
                     onSlotRemark={(d, t) => editSlotRemark(coach, d, t)}
                     onCoachRemark={() => editCoachRemark(coach)}
+                    move={move}
                   />
                 );
               })}
@@ -478,6 +585,15 @@ export function PrSchedulePage() {
         <span className="flex items-center gap-1"><span className="inline-block w-4 h-3 border-2 border-[#e60650]" /> merged slot</span>
       </div>
 
+      {pendingMove && (
+        <MoveSessionModal
+          target={pendingMove}
+          onRefresh={() => load(dateFrom, dateTo, true)}
+          onMoved={() => { setPendingMove(null); toast.success('Session moved.'); load(dateFrom, dateTo, true); }}
+          onClose={() => setPendingMove(null)}
+        />
+      )}
+
       {remarkEdit && (
         <RemarkModal
           target={remarkEdit}
@@ -491,7 +607,7 @@ export function PrSchedulePage() {
 
 function FragmentRows({
   coach, total, remarksOnly, days, times, coachRows, todayISO, locationId, readOnly, canRemark,
-  timeRemark, phones, onPhone, onSlotRemark, onCoachRemark,
+  timeRemark, phones, onPhone, onSlotRemark, onCoachRemark, move,
 }: {
   coach: { name: string; id: number; remark: string };
   total: number;
@@ -508,7 +624,11 @@ function FragmentRows({
   onPhone: (studentId: number) => void;
   onSlotRemark: (dateStr: string, time: string) => void;
   onCoachRemark: () => void;
+  move: MoveApi;
 }) {
+  // While moving is on, links inside a box must not start their own drag (a link
+  // is draggable by default); the box itself is the thing being dragged.
+  const noDrag = move.on ? { draggable: false } : {};
   return (
     <>
       {/* Coach band */}
@@ -577,14 +697,31 @@ function FragmentRows({
             // with no row at all as an empty cell with the slot-remark link.
             const free = real.length === 0;
             const remark = timeRemark(coach.id, d, t);
+            // Drop target while a session is being dragged: any other cell of the same coach.
+            const cellKey = `${coach.id}|${d}|${t}`;
+            const dragging = move.on ? move.drag : null;
+            const canDropHere = !!dragging && dragging.coachId === coach.id && !(dragging.date === d && dragging.time === t);
+            const isOver = canDropHere && move.over === cellKey;
             return (
               <td
                 key={d}
+                data-testid="slot"
+                data-slot={`${coach.id}|${d.slice(0, 10)}|${t}`}
                 className="border border-slate-300 p-0.5 align-top w-[190px] min-w-[190px]"
                 style={{
                   backgroundColor: free ? COLOR_EMPTY : undefined,
                   ...mergedBorder(real),
+                  ...(isOver ? { outline: '3px solid #1e5c97', outlineOffset: '-3px' }
+                    : canDropHere ? { outline: '2px dashed #9db8d6', outlineOffset: '-2px' } : {}),
                 }}
+                onDragOver={dragging ? (e) => {
+                  if (canDropHere) {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (move.over !== cellKey) move.hover(cellKey);
+                  } else if (move.over) move.hover(null);
+                } : undefined}
+                onDrop={canDropHere ? (e) => { e.preventDefault(); move.drop(coach, d, t); } : undefined}
               >
                 {free && (
                   <div className="p-1 text-[10px] text-slate-600 flex items-start gap-1">
@@ -598,9 +735,35 @@ function FragmentRows({
                     <span>{remark}</span>
                   </div>
                 )}
-                {real.map((r, i) => (
-                  <div key={i} className="rounded p-1 mb-0.5" style={{ ...boxStyle(r), ...boxBorder(r) }}>
-                    <Link {...NEW_TAB}
+                {real.map((r, i) => {
+                  const whyNot = move.on ? whyNotMovable(r) : '';
+                  const canDrag = move.on && !whyNot;
+                  const isDragged = canDrag && move.drag?.sessionId === n(r.PrivateSessionId);
+                  return (
+                  <div
+                    key={i}
+                    data-testid="session-box"
+                    data-session-id={n(r.PrivateSessionId)}
+                    data-movable={move.on ? String(canDrag) : undefined}
+                    title={move.on ? (whyNot || 'Drag to another day or time of this coach') : undefined}
+                    draggable={canDrag || undefined}
+                    onDragStart={canDrag ? (e) => {
+                      e.dataTransfer.effectAllowed = 'move';
+                      // Firefox starts a drag only when some data is set.
+                      e.dataTransfer.setData('text/plain', s(r.STD1));
+                      const info: DragInfo = {
+                        sessionId: n(r.PrivateSessionId), packageId: n(r.PackageId), coachId: coach.id,
+                        date: d, time: t, student: s(r.STD1),
+                      };
+                      move.start(info);
+                    } : undefined}
+                    onDragEnd={canDrag ? () => move.end() : undefined}
+                    className={`rounded p-1 mb-0.5 ${canDrag ? 'cursor-grab active:cursor-grabbing' : ''} ${
+                      isDragged ? 'opacity-40' : move.on && whyNot ? 'opacity-60' : ''
+                    }`}
+                    style={{ ...boxStyle(r), ...boxBorder(r) }}
+                  >
+                    <Link {...NEW_TAB} {...noDrag}
                       to={`/students/${n(r.Std1ID)}`}
                       title="Open student page"
                       className="font-bold text-[12px] uppercase hover:underline"
@@ -620,7 +783,7 @@ function FragmentRows({
                       {readOnly ? (
                         <span>Att {n(r.CountAttended)}/{n(r.PackageNumberOfSessions)}</span>
                       ) : (
-                        <Link {...NEW_TAB} to={`/privates/${n(r.PackageId)}`} title="Open package" className="hover:underline">
+                        <Link {...NEW_TAB} {...noDrag} to={`/privates/${n(r.PackageId)}`} title="Open package" className="hover:underline">
                           Att {n(r.CountAttended)}/{n(r.PackageNumberOfSessions)}
                         </Link>
                       )}
@@ -630,7 +793,7 @@ function FragmentRows({
                           Due {n(r.DuePercent)}%
                         </span>
                       ) : (
-                        <Link {...NEW_TAB}
+                        <Link {...NEW_TAB} {...noDrag}
                           to={`/pr-payments/new?packageId=${n(r.PackageId)}`}
                           title="Add payment"
                           className={`hover:underline ${n(r.DuePercent) > 0 ? 'text-red-600 font-semibold' : ''}`}
@@ -654,7 +817,7 @@ function FragmentRows({
                       )}
                       {/* Legacy follow-up icon opens the package, also on read-only views. */}
                       {s(r.PackageFollowUp) && (
-                        <Link {...NEW_TAB} to={`/privates/${n(r.PackageId)}`} title="Open package"
+                        <Link {...NEW_TAB} {...noDrag} to={`/privates/${n(r.PackageId)}`} title="Open package"
                           className="text-[9px] font-semibold bg-white/60 rounded px-1 hover:underline">
                           {s(r.PackageFollowUp)}
                         </Link>
@@ -665,10 +828,10 @@ function FragmentRows({
                     <div className="flex items-center gap-0.5 mt-1 -ml-1">
                       {!readOnly && (
                         <>
-                          <Link {...NEW_TAB} to={`/privates/${n(r.PackageId)}`} title="Open package" className="p-1 rounded hover:bg-white/80">
+                          <Link {...NEW_TAB} {...noDrag} to={`/privates/${n(r.PackageId)}`} title="Open package" className="p-1 rounded hover:bg-white/80">
                             <Package className="size-5 text-slate-600 hover:text-[#1e5c97]" />
                           </Link>
-                          <Link {...NEW_TAB} to={`/pr-payments/new?packageId=${n(r.PackageId)}`} title="Add payment" className="p-1 rounded hover:bg-white/80">
+                          <Link {...NEW_TAB} {...noDrag} to={`/pr-payments/new?packageId=${n(r.PackageId)}`} title="Add payment" className="p-1 rounded hover:bg-white/80">
                             <CreditCard className={`size-5 ${n(r.DuePercent) > 0 ? 'text-red-600' : 'text-slate-600'} hover:text-[#1e5c97]`} />
                           </Link>
                         </>
@@ -688,13 +851,115 @@ function FragmentRows({
                       )}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </td>
             );
           })}
         </tr>
       ))}
     </>
+  );
+}
+
+// Shown after a drop. Asks the API whether the session can be stored at the new
+// time, shows the answer, and saves only when the user confirms.
+function MoveSessionModal({ target, onMoved, onRefresh, onClose }: {
+  target: MoveTarget;
+  onMoved: () => void;
+  onRefresh: () => void;   // quiet reload when the schedule turned out to be out of date
+  onClose: () => void;
+}) {
+  const [check, setCheck] = useState<MoveCheck | null>(null);
+  const [busy, setBusy] = useState(false);
+  const url = `/api/portal/edit/private-session/${target.sessionId}`;
+  const body = JSON.stringify({
+    date: target.toDate.slice(0, 10), time: target.toTime,
+    fromDate: target.date.slice(0, 10), fromTime: target.time,
+  });
+
+  useEffect(() => {
+    let live = true;
+    apiRequest<MoveCheck>(`${url}/move-check`, { method: 'POST', body })
+      .then((c) => { if (!live) return; setCheck(c); if (c.stale) onRefresh(); })
+      .catch((e) => { if (live) setCheck({ canMove: false, reason: e instanceof Error ? e.message : 'Could not check that time.' }); });
+    return () => { live = false; };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function confirm() {
+    setBusy(true);
+    try {
+      await apiRequest(`${url}/move`, { method: 'POST', body });
+      onMoved();
+    } catch (e) {
+      // Refused at save time (someone took the time meanwhile, or changed the session).
+      setCheck({ canMove: false, reason: e instanceof Error ? e.message : 'Could not move the session.' });
+      onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onMouseDown={busy ? undefined : onClose}>
+      <div data-testid="move-dialog" className="bg-white rounded-2xl shadow-xl w-full max-w-md p-5" onMouseDown={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between mb-3">
+          <p className="text-sm font-bold text-slate-800">Move session</p>
+          <button type="button" onClick={onClose} title="Close" disabled={busy}>
+            <X className="size-4 text-slate-400 hover:text-slate-600" />
+          </button>
+        </div>
+        <p className="text-sm font-semibold text-slate-800 uppercase">{target.student}</p>
+        <p className="text-xs text-slate-500 mb-3">Coach {target.coachName}</p>
+        <div className="grid grid-cols-[3rem_1fr] gap-y-1 text-sm mb-3">
+          <span className="text-slate-400">From</span><span data-testid="move-from" className="text-slate-600">{fmtSlot(target.date, target.time)}</span>
+          <span className="text-slate-400">To</span><span data-testid="move-to" className="font-semibold text-slate-800">{fmtSlot(target.toDate, target.toTime)}</span>
+        </div>
+        <div
+          data-testid="move-status"
+          data-can-move={check ? String(check.canMove) : 'checking'}
+          className={`rounded-xl border p-3 text-xs flex items-start gap-2 ${
+            !check ? 'border-slate-200 bg-slate-50 text-slate-500'
+              : check.canMove ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-700'
+          }`}
+        >
+          {!check ? <Loader2 className="size-4 shrink-0 animate-spin" />
+            : check.canMove ? <CheckCircle2 className="size-4 shrink-0" /> : <XCircle className="size-4 shrink-0" />}
+          <div>
+            {!check && 'Checking that time…'}
+            {check?.canMove && (
+              <>
+                <p className="font-semibold">{target.coachName} is free at that time.</p>
+                <p>Only this session's day and time will change.</p>
+                {(check.warnings ?? []).map((w) => <p key={w} className="mt-1 font-semibold text-amber-700">Note: {w}</p>)}
+              </>
+            )}
+            {check && !check.canMove && (
+              <>
+                <p className="font-semibold">This session can't be moved there.</p>
+                <p>{check.reason}</p>
+              </>
+            )}
+          </div>
+        </div>
+        <div className="flex justify-end gap-2 mt-4">
+          <button type="button" onClick={onClose} disabled={busy} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50">
+            {check && !check.canMove ? 'Close' : 'Cancel'}
+          </button>
+          {(!check || check.canMove) && (
+            <button
+              type="button"
+              data-testid="move-confirm"
+              disabled={busy || !check}
+              onClick={confirm}
+              className="btn-grad rounded-lg px-4 py-1.5 text-xs font-semibold disabled:opacity-60"
+            >
+              {busy ? 'Moving…' : 'Move session'}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
   );
 }
 
