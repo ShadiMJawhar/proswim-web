@@ -25,7 +25,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from '
 import { useUrlParam } from '../lib/urlState';
 import { createPortal } from 'react-dom';
 import { useParams, Link } from 'react-router-dom';
-import { Loader2, AlertCircle, RefreshCw, Save, Download, X, Check, History, UserCog, ChevronRight, SquarePen, Columns3, RotateCcw, Lock, ScrollText } from 'lucide-react';
+import { Loader2, AlertCircle, RefreshCw, Save, Download, X, Check, History, UserCog, ChevronRight, SquarePen, Columns3, RotateCcw, Lock, ScrollText, Pin } from 'lucide-react';
 import { NEW_TAB } from '../lib/history';
 import { apiRequest, getStoredUser } from '../api/portalApi';
 import { PageHero } from '../components/PageHero';
@@ -105,9 +105,25 @@ type SrcItem = {
   RefId: number; RefDate: string | null; Label: string | null; Reason: string | null; Installment: number | null;
   OrigAmount: number | null; OrigCurrency: string | null; Total: number | null; RuleText: string | null;
   Amount: number | null; Remarks: string | null;
+  /** Who entered the record and when (old activity log; it goes back further than the change log). */
+  EnteredBy?: string | null; EnteredAt?: string | null;
 };
 type SrcPeriod = { month: number; year: number; start: string | null; end: string | null };
 type SrcMap = Record<number, Record<string, SrcItem[]>>;
+// An amount a Site Master fixed for the month ("payroll only", user decision 2026-11-30):
+// payroll uses it instead of the records' total, the records are not changed, and it
+// stays through recalculations. Only the Advance can be fixed.
+type FixedAmount = {
+  PayrollID: number; FieldName: string; Amount: number; RecordsAmount: number | null;
+  Reason: string | null; SetAt: string | null; SetByName: string | null;
+};
+type FixedMap = Record<number, Record<string, FixedAmount>>;
+type FixMode = 'edit' | 'remove';
+const FIXABLE = 'PayrollLoansShort';
+const dmyhm = (v: string | null | undefined) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(v ?? '');
+  return m ? `${m[3]}/${m[2]}/${m[1]} ${m[4]}:${m[5]}` : '';
+};
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const dmy = (v: string | null) => {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v ?? '');
@@ -141,7 +157,10 @@ function describe(it: SrcItem): string {
 }
 
 // A number with its breakdown: hover (or tap) opens a small panel next to it.
-function Breakdown({ children, render, className }: { children: ReactNode; render: () => ReactNode; className?: string }) {
+// onActivate: what a click does instead of toggling the panel (the Advance opens its edit dialog).
+function Breakdown({ children, render, className, onActivate }: {
+  children: ReactNode; render: () => ReactNode; className?: string; onActivate?: () => void;
+}) {
   const [rect, setRect] = useState<DOMRect | null>(null);
   const timer = useRef<number | null>(null);
   const cancel = () => { if (timer.current) { window.clearTimeout(timer.current); timer.current = null; } };
@@ -164,12 +183,19 @@ function Breakdown({ children, render, className }: { children: ReactNode; rende
   return (
     <>
       <button type="button" onMouseEnter={(e) => open(e.currentTarget)} onMouseLeave={close}
-        onClick={(e) => (rect ? setRect(null) : open(e.currentTarget))}
-        className={`cursor-help underline decoration-dotted decoration-slate-300 underline-offset-4 tabular-nums ${className ?? ''}`}>
+        onClick={(e) => {
+          if (onActivate) { cancel(); setRect(null); onActivate(); }
+          else if (rect) setRect(null);
+          else open(e.currentTarget);
+        }}
+        title={onActivate ? 'Click to edit or remove for this month' : undefined}
+        className={`${onActivate ? 'cursor-pointer' : 'cursor-help'} underline decoration-dotted decoration-slate-300 underline-offset-4 tabular-nums ${className ?? ''}`}>
         {children}
       </button>
       {rect && pos && createPortal(
         <div role="dialog" onMouseEnter={cancel} onMouseLeave={close} style={{ position: 'fixed', width: W, ...pos }}
+          // A button that opens a dialog closes this panel on its way (marked data-closes-panel).
+          onClick={(e) => { if ((e.target as HTMLElement).closest('[data-closes-panel]')) { cancel(); setRect(null); } }}
           className="z-[70] max-h-[60vh] overflow-y-auto rounded-xl border border-slate-200 bg-white p-3 text-left text-xs font-normal text-slate-700 shadow-2xl">
           {render()}
         </div>,
@@ -179,8 +205,12 @@ function Breakdown({ children, render, className }: { children: ReactNode; rende
   );
 }
 
-function AdjBreakdown({ row, col, label, items, period }: {
+function AdjBreakdown({ row, col, label, items, period, fixed, onFix }: {
   row: Row; col: string; label: string; items: SrcItem[]; period: SrcPeriod | null;
+  /** The amount fixed for this month, when there is one. */
+  fixed?: FixedAmount;
+  /** Given only when this user may fix the amount for this row. */
+  onFix?: (mode: FixMode) => void;
 }) {
   const stored = num(row, col);
   const total = items.reduce((t, i) => t + (Number(i.Amount) || 0), 0);
@@ -203,6 +233,9 @@ function AdjBreakdown({ row, col, label, items, period }: {
                     {SRC_NAME[it.Kind]} #{it.RefId}
                   </Link>
                   <div className="text-slate-500">{describe(it)}</div>
+                  {it.EnteredBy && (
+                    <div className="text-[11px] text-slate-400">Entered by {it.EnteredBy.trim()}{it.EnteredAt ? ` · ${dmyhm(it.EnteredAt)}` : ''}</div>
+                  )}
                 </td>
                 <td className="py-1 text-right font-semibold tabular-nums whitespace-nowrap">{amt(it.Amount)}</td>
               </tr>
@@ -216,16 +249,156 @@ function AdjBreakdown({ row, col, label, items, period }: {
           </tfoot>
         </table>
       )}
+      {fixed && (
+        <p data-testid="fixed-note" className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1.5 text-amber-800">
+          <b>Fixed for this month at {money(fixed.Amount)}</b>
+          {fixed.SetByName ? ` by ${fixed.SetByName.trim()}` : ''}{fixed.SetAt ? ` on ${dmyhm(fixed.SetAt)}` : ''}.
+          {' '}The records add up to {money(Math.round(total))} and are not changed.
+          {fixed.Reason ? <span className="block">Reason: {fixed.Reason}</span> : null}
+        </p>
+      )}
       {paid ? (
         <p className="mt-2 text-amber-700">This payroll is marked Paid: Re-Calculate from HR does not change it.</p>
-      ) : !match ? (
+      ) : !match && !fixed ? (
         <p className="mt-2 text-rose-700">
           Stored {money(stored)}, records {money(Math.round(total))}: the records changed after the last recalculation.
           Press Re-Calculate from HR to update it.
         </p>
       ) : null}
-      <p className="mt-2 text-[11px] text-slate-400">To change it, edit the record (link opens a new tab), then press Re-Calculate from HR.</p>
+      {onFix ? (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <button type="button" data-testid="fix-edit" data-closes-panel onClick={() => onFix('edit')}
+            className="rounded-md border border-[#1e5c97]/30 bg-white px-2 py-1 text-[11px] font-semibold text-[#1e5c97] hover:bg-[#e8f0f8]">
+            Edit amount
+          </button>
+          <button type="button" data-testid="fix-remove" data-closes-panel onClick={() => onFix('remove')}
+            className="rounded-md border border-rose-200 bg-white px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50">
+            Remove
+          </button>
+          <span className="text-[11px] text-slate-400">For this month's payroll only. The expense records stay as they are.</span>
+        </div>
+      ) : (
+        <p className="mt-2 text-[11px] text-slate-400">To change it, edit the record (link opens a new tab), then press Re-Calculate from HR.</p>
+      )}
     </div>
+  );
+}
+
+// Edit or remove what this month's payroll deducts as Advance for one coach. Payroll only:
+// the expense records are not changed, and the amount stays through recalculations.
+function FixAdvanceModal({ row, mode, items, fixed, onDone, onClose }: {
+  row: Row; mode: FixMode; items: SrcItem[]; fixed?: FixedAmount;
+  onDone: (patch: Row, message: string) => void; onClose: () => void;
+}) {
+  const id = num(row, 'PayrollID');
+  const cur = curOf(row);
+  const stored = num(row, FIXABLE);
+  const records = Math.round(items.reduce((t, i) => t + (Number(i.Amount) || 0), 0));
+  const [amount, setAmount] = useState(mode === 'remove' ? 0 : stored);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const diff = stored - amount;   // what the net gains (+) or loses (-)
+  const noWork = row.PayrollIndivNoWork === true;
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !busy) onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [busy, onClose]);
+
+  async function send(value: number | null) {
+    setBusy(true);
+    setErr('');
+    try {
+      const res = await apiRequest<{ row?: Row }>(`/api/portal/payroll/rows/${id}/fixed-amount`, {
+        method: 'PUT', body: JSON.stringify({ field: FIXABLE, amount: value, reason }),
+      });
+      onDone(res.row ?? {}, value === null ? 'Advance follows the records again.' : value === 0 ? 'Advance removed for this month.' : 'Advance updated for this month.');
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not save.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return createPortal(
+    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/40 p-4" onMouseDown={busy ? undefined : onClose}>
+      <form data-testid="fix-dialog" className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl" onMouseDown={(e) => e.stopPropagation()}
+        onSubmit={(e) => { e.preventDefault(); if (!busy) send(amount); }}>
+        <div className="mb-3 flex items-center justify-between">
+          <p className="text-sm font-bold text-slate-800">{mode === 'remove' ? 'Remove the advance for this month' : 'Advance for this month'}</p>
+          <button type="button" onClick={onClose} disabled={busy} title="Close"><X className="size-4 text-slate-400 hover:text-slate-600" /></button>
+        </div>
+        <p className="text-sm font-semibold text-slate-800">{str(row, 'CoachFullName')}</p>
+        <p className="mb-3 text-xs text-slate-500">Payroll {tsLabel(row)}</p>
+
+        <div className="mb-3 rounded-xl border border-slate-100 bg-slate-50 p-2.5 text-xs text-slate-600">
+          {items.length === 0 ? <p>No expense records in this period.</p> : (
+            <>
+              <p className="mb-1 font-semibold text-slate-700">{items.length === 1 ? 'It comes from one expense:' : `It comes from ${items.length} expenses:`}</p>
+              {items.map((it) => (
+                <p key={it.RefId} className="flex justify-between gap-2">
+                  <span>{dmy(it.RefDate)} · {it.Label ?? 'Expense'} #{it.RefId}{it.EnteredBy ? ` · entered by ${it.EnteredBy.trim()}` : ''}</span>
+                  <span className="tabular-nums font-semibold">{amt(it.Amount)}</span>
+                </p>
+              ))}
+              {items.length > 1 && <p className="mt-1 flex justify-between border-t border-slate-200 pt-1 font-semibold"><span>Total of the records</span><span className="tabular-nums">{money(records)}</span></p>}
+            </>
+          )}
+        </div>
+
+        {mode === 'edit' ? (
+          <label className="mb-3 block text-xs font-semibold text-slate-600">
+            Payroll deducts this month ({sym(cur)})
+            <NumBox value={amount} onChange={(n) => setAmount(Math.round(n))} disabled={busy}
+              className="mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-right text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1e5c97]/40" />
+          </label>
+        ) : (
+          <p className="mb-3 text-sm text-slate-700">Payroll will deduct <b>nothing</b> as advance for this coach this month.</p>
+        )}
+        <label className="mb-3 block text-xs font-semibold text-slate-600">
+          Reason (optional)
+          <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={400} disabled={busy}
+            className="mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-sm font-normal focus:outline-none focus:ring-2 focus:ring-[#1e5c97]/40" />
+        </label>
+
+        <p data-testid="fix-effect" className="mb-1 text-xs text-slate-600">
+          {noWork ? 'This coach is marked No work, so the net stays 0.'
+            : diff === 0 ? 'Net to pay does not change.'
+              : `Net to pay goes ${diff > 0 ? 'up' : 'down'} by ${sym(cur)} ${money(Math.abs(diff))}.`}
+        </p>
+        <p className="text-[11px] text-slate-400">
+          Only this month's payroll changes. The expense stays as it is in the Expenses list and on its cash delivery.
+          The amount is kept through recalculations until it is changed here.
+        </p>
+        {err && <p data-testid="fix-error" className="mt-2 rounded-lg border border-red-200 bg-red-50 px-2 py-1.5 text-xs text-red-700">{err}</p>}
+
+        <div className="mt-4 flex flex-wrap justify-end gap-2">
+          {fixed && (
+            <button type="button" data-testid="fix-back" disabled={busy} onClick={() => send(null)}
+              title="Drop the fixed amount: payroll deducts the records' total again"
+              className="mr-auto rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50">
+              Use the records again ({money(records)})
+            </button>
+          )}
+          <button type="button" onClick={onClose} disabled={busy}
+            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50">Cancel</button>
+          {mode === 'edit' && stored !== 0 && (
+            <button type="button" data-testid="fix-zero" disabled={busy} onClick={() => send(0)}
+              title="Payroll deducts nothing as advance for this coach this month"
+              className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50">
+              Remove for this month
+            </button>
+          )}
+          <button type="submit" data-testid="fix-save" disabled={busy}
+            className={`rounded-lg px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-60 ${mode === 'remove' ? 'bg-rose-600 hover:bg-rose-700' : 'btn-grad'}`}>
+            {busy ? 'Saving…' : mode === 'remove' ? 'Remove for this month' : 'Save'}
+          </button>
+        </div>
+      </form>
+    </div>,
+    document.body,
   );
 }
 
@@ -342,9 +515,17 @@ export function PayrollSheetPage() {
   // Records behind each Bonus / Penalty / Advance / Loans (for the popups).
   const [sources, setSources] = useState<SrcMap>({});
   const [period, setPeriod] = useState<SrcPeriod | null>(null);
+  // Amounts fixed for the month, and whether the database part for them is installed.
+  const [fixed, setFixed] = useState<FixedMap>({});
+  const [canFix, setCanFix] = useState(false);
+  const [fixing, setFixing] = useState<{ payrollId: number; mode: FixMode } | null>(null);
   function loadSources() {
-    apiRequest<{ period: SrcPeriod; items: SrcItem[] }>(`/api/portal/payroll/sheet/${timesheetId}/sources`)
+    apiRequest<{ period: SrcPeriod; items: SrcItem[]; fixedAmounts?: FixedAmount[]; canFixAmounts?: boolean }>(`/api/portal/payroll/sheet/${timesheetId}/sources`)
       .then((d) => {
+        const fm: FixedMap = {};
+        for (const fx of d.fixedAmounts ?? []) (fm[fx.PayrollID] = fm[fx.PayrollID] ?? {})[fx.FieldName] = fx;
+        setFixed(fm);
+        setCanFix(!!d.canFixAmounts);
         const m: SrcMap = {};
         for (const it of d.items ?? []) {
           const byCol = (m[it.PayrollID] = m[it.PayrollID] ?? {});
@@ -353,7 +534,7 @@ export function PayrollSheetPage() {
         setSources(m);
         setPeriod(d.period ?? null);
       })
-      .catch(() => { setSources({}); setPeriod(null); });
+      .catch(() => { setSources({}); setPeriod(null); setFixed({}); setCanFix(false); });
   }
 
   // Lock state of this month ("Process payroll"). Unknown (null) = not locked;
@@ -545,6 +726,13 @@ export function PayrollSheetPage() {
   const locked = !!lock?.locked;
   const canEditNumbers = canEdit && !locked;
   const isSiteMaster = isSiteMasterUser();
+  // Fixing the Advance for the month: a Site Master, on an open and unlocked sheet, for a row
+  // that is not Paid. The API applies the same rules.
+  const sheetClosed = (lock?.status ?? '').toLowerCase() === 'closed';
+  const fixFor = (r: Row, f: string): ((mode: FixMode) => void) | undefined =>
+    canFix && isSiteMaster && canEdit && !locked && !sheetClosed && f === FIXABLE && r.PayrollIndivPaid !== true
+      ? (mode) => setFixing({ payrollId: num(r, 'PayrollID'), mode })
+      : undefined;
 
   function exportCsv() {
     const cols: [string, (r: Row) => string][] = [
@@ -757,7 +945,7 @@ export function PayrollSheetPage() {
                 const noWork = r.PayrollIndivNoWork === true;
                 const cur = curOf(r);
                 return (
-                  <tr key={id} className={`border-b border-slate-100 ${noWork ? 'bg-rose-50/60' : paid ? 'bg-emerald-50/50' : 'hover:bg-slate-50/60'}`}>
+                  <tr key={id} data-testid={`row-${id}`} className={`border-b border-slate-100 ${noWork ? 'bg-rose-50/60' : paid ? 'bg-emerald-50/50' : 'hover:bg-slate-50/60'}`}>
                     <td className="px-1.5 py-1">
                       <div className="flex items-center justify-center gap-0.5">
                         <button title="Edit this payroll" onClick={() => { setStartHist(false); setOpenId(id); }}
@@ -799,10 +987,13 @@ export function PayrollSheetPage() {
                         {money(totPrivOf(r))}
                       </td>
                     )}
-                    {ADJUSTMENTS.filter(([, , , k]) => cols[k]).map(([label, f, sign], i) => (
-                      <td key={f} className={`px-2 py-1 text-right tabular-nums font-medium ${i === 0 ? 'border-l border-slate-100' : ''} ${sign < 0 ? 'bg-rose-50/50 text-rose-700' : 'bg-emerald-50/40 text-emerald-700'}`}>
-                        <Breakdown render={() => <AdjBreakdown row={r} col={f} label={label} items={sources[id]?.[f] ?? []} period={period} />}>
+                    {ADJUSTMENTS.filter(([, , , k]) => cols[k]).map(([label, f, sign, k], i) => (
+                      <td key={f} data-testid={`adj-${k}-${id}`} className={`px-2 py-1 text-right tabular-nums font-medium ${i === 0 ? 'border-l border-slate-100' : ''} ${sign < 0 ? 'bg-rose-50/50 text-rose-700' : 'bg-emerald-50/40 text-emerald-700'}`}>
+                        <Breakdown
+                          onActivate={(() => { const fix = fixFor(r, f); return fix ? () => fix('edit') : undefined; })()}
+                          render={() => <AdjBreakdown row={r} col={f} label={label} items={sources[id]?.[f] ?? []} period={period} fixed={fixed[id]?.[f]} onFix={fixFor(r, f)} />}>
                           {money(num(r, f))}
+                          {fixed[id]?.[f] && <Pin data-testid="fixed-pin" aria-label="Fixed for this month" className="inline size-3 ml-0.5 -mt-0.5 text-amber-600" />}
                         </Breakdown>
                       </td>
                     ))}
@@ -818,7 +1009,7 @@ export function PayrollSheetPage() {
                       </td>
                     )}
                     {cols.net && (
-                      <td className="px-2 py-1 text-right tabular-nums font-extrabold bg-amber-50/70">
+                      <td data-testid={`net-${id}`} className="px-2 py-1 text-right tabular-nums font-extrabold bg-amber-50/70">
                         <Breakdown render={() => {
                           const { net, sub } = netOf(r);
                           return <SumLines title="Net2Pay" result={['Net2Pay', `${sym(cur)} ${money(net)}`]}
@@ -886,6 +1077,26 @@ export function PayrollSheetPage() {
         </div>
       )}
 
+      {fixing && (() => {
+        const fr = rows.find((x) => num(x, 'PayrollID') === fixing.payrollId);
+        return fr ? (
+          <FixAdvanceModal
+            row={fr}
+            mode={fixing.mode}
+            items={sources[fixing.payrollId]?.[FIXABLE] ?? []}
+            fixed={fixed[fixing.payrollId]?.[FIXABLE]}
+            onClose={() => setFixing(null)}
+            onDone={(patch, message) => {
+              // Only this row changes; unsaved hours on other rows stay as typed.
+              setRows((rs) => rs.map((x) => (num(x, 'PayrollID') === fixing.payrollId ? { ...x, ...patch } : x)));
+              setFixing(null);
+              loadSources();
+              toast.success(message);
+            }}
+          />
+        ) : null;
+      })()}
+
       {openRow && (
         <CoachCard
           row={openRow}
@@ -897,6 +1108,8 @@ export function PayrollSheetPage() {
           currentTimesheetId={Number(timesheetId)}
           onReloadCurrent={() => load()}
           onClose={() => setOpenId(null)}
+          fixed={fixed}
+          fixFor={fixFor}
         />
       )}
 
@@ -934,9 +1147,11 @@ export function PayrollSheetPage() {
 // Self-contained: keeps its own active row + edits so the payroll-history list
 // can switch to any month in the SAME popup and still edit + save it.
 function CoachCard({
-  row, sources, period, canEdit, locked, startWithHistory, currentTimesheetId, onReloadCurrent, onClose,
+  row, sources, period, canEdit, locked, startWithHistory, currentTimesheetId, onReloadCurrent, onClose, fixed, fixFor,
 }: {
   row: Row; sources: SrcMap; period: SrcPeriod | null; canEdit: boolean;
+  /** Amounts fixed for the month on the open sheet, and who may fix one (rows of the open sheet only). */
+  fixed: FixedMap; fixFor: (r: Row, f: string) => ((mode: FixMode) => void) | undefined;
   /** The open sheet is locked (processed). */
   locked: boolean;
   startWithHistory?: boolean; currentTimesheetId?: number;
@@ -1125,8 +1340,10 @@ function CoachCard({
                 <label className={label}>{al}{sign < 0 ? ' −' : ' +'}</label>
                 <div className={`${box} mt-0.5 bg-slate-50 ${sign < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
                   {sources[num(active, 'PayrollID')] !== undefined || tsIdOf(active) === currentTimesheetId ? (
-                    <Breakdown render={() => <AdjBreakdown row={active} col={f} label={al} items={sources[num(active, 'PayrollID')]?.[f] ?? []} period={period} />}>
+                    <Breakdown render={() => <AdjBreakdown row={active} col={f} label={al} items={sources[num(active, 'PayrollID')]?.[f] ?? []} period={period}
+                      fixed={isCurrent ? fixed[num(active, 'PayrollID')]?.[f] : undefined} onFix={isCurrent ? fixFor(active, f) : undefined} />}>
                       {money(num(active, f))}
+                      {isCurrent && fixed[num(active, 'PayrollID')]?.[f] && <Pin aria-label="Fixed for this month" className="inline size-3 ml-0.5 -mt-0.5 text-amber-600" />}
                     </Breakdown>
                   ) : money(num(active, f))}
                 </div>
@@ -1135,7 +1352,7 @@ function CoachCard({
           </div>
           <p className="text-[11px] text-slate-400 -mt-1">
             Bonus and Loans come from Add-ons, Penalty from Add-ons and Coach Attendance (absences), Advance from Expenses given in this period.
-            Change them there, then Re-Calculate from HR.
+            Change them there, then Re-Calculate from HR. A Site Master can also set what this month's payroll deducts as Advance: point at the amount.
           </p>
 
           {/* disciplines: Rate × Cnt = Total */}

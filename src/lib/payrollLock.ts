@@ -101,6 +101,8 @@ export interface ChangesResponse {
   period: ChangesPeriod | null;
   items: ChangeItem[];
   truncated?: boolean;
+  /** When the change log began; nothing older is in it. */
+  logStartedAt?: string | null;
 }
 
 /** The name of a processed (locked) month while coaches are still to be paid (the API's wording). */

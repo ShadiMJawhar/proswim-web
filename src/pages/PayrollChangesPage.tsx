@@ -11,7 +11,7 @@ import { AlertCircle, AlertTriangle, Download, Info, Loader2, RefreshCw, Search,
 import { apiRequest, getStoredUser } from '../api/portalApi';
 import { PageHero } from '../components/PageHero';
 import { SmartBack } from '../components/SmartBack';
-import { fmtDate } from '../lib/dates';
+import { fmtDate, fmtDateTime } from '../lib/dates';
 import { NEW_TAB } from '../lib/history';
 import { useUrlParam, useUrlPatch } from '../lib/urlState';
 import {
@@ -29,6 +29,7 @@ const LIMIT = 10000;
 const KIND_CHIPS: { key: string; label: string; kinds: string[] }[] = [
   { key: 'Recalculate', label: 'Recalculate', kinds: ['Recalculate', 'Recalculate (one coach)'] },
   { key: 'Payroll', label: 'Payroll', kinds: ['Payroll'] },
+  { key: 'Adjust', label: 'Fixed amount', kinds: ['Adjust'] },
   { key: 'Hours', label: 'Hours', kinds: ['Hours'] },
   { key: 'Paid', label: 'Paid', kinds: ['Paid'] },
   { key: 'NoWork', label: 'NoWork', kinds: ['NoWork'] },
@@ -179,6 +180,8 @@ function groupTitle(all: ChangeItem[]): string {
     const t = (preview.note ?? '').replace(/^Preview:\s*/i, '').trim();
     return t ? `Process preview — ${t}` : 'Process preview';
   }
+  // An amount a Site Master fixed for the month: the API's own sentence says it all.
+  if (find('Adjust')) return all.find((i) => i.kind === 'Adjust' && !i.field && i.note)?.note ?? 'Amount fixed for the month';
   if (find('Install')) return 'Change log installed (backup of the original recalculation)';
   if (all.some(isRecalc)) return recalcTitle(all);
 
@@ -477,6 +480,10 @@ export function PayrollChangesPage() {
   const toggleChip = (key: string) =>
     setKindParam((chipKeys.includes(key) ? chipKeys.filter((k) => k !== key) : [...chipKeys, key]).join(','));
   const filtered = !!(coach || source || ql || chipKeys.length);
+  // The log only knows what happened since it was installed; say so where a list comes up empty.
+  const logStart = data?.logStartedAt
+    ? `The change log started on ${fmtDateTime(data.logStartedAt)}; earlier changes are not in it. Who entered a record is shown on the payroll sheet: point at the amount.`
+    : '';
 
   const subtitle = loading ? 'Loading…'
     : period ? `${period.monthLabel} · ${fmtDate(period.start)}–${fmtDate(period.end)} · ${period.displayStatus || period.status || '-'}${period.locked ? ' · 🔒 locked' : ''}`
@@ -595,6 +602,7 @@ export function PayrollChangesPage() {
       ) : items.length === 0 ? (
         <div data-testid="changes-empty" className="rounded-2xl border border-slate-100 bg-white p-10 text-center text-sm text-slate-400 shadow-soft">
           {period ? 'No changes recorded for this month.' : 'No changes recorded in the last 31 days.'}
+          {logStart && <span className="block mt-1">{logStart}</span>}
         </div>
       ) : (
         <>
@@ -607,6 +615,7 @@ export function PayrollChangesPage() {
               No changes match these filters.{' '}
               <button type="button" onClick={() => patchUrl({ coach: '', source: '', q: '', kind: '' })}
                 className="font-semibold text-[#1e5c97] hover:underline">Clear filters</button>
+              {logStart && <span data-testid="log-start" className="block mt-1">{logStart}</span>}
             </div>
           ) : (
             <div className="space-y-3">
