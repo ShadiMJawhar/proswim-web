@@ -54,6 +54,7 @@ import { PayrollChangesPage } from './pages/PayrollChangesPage';
 import { AddonFormPage } from './pages/AddonFormPage';
 import { AttendanceSummaryPage, AttendanceDetailsPage } from './pages/AttendanceReports';
 import { FeedbackDashboardPage } from './pages/FeedbackDashboardPage';
+import { StrategyReportPage } from './pages/StrategyReportPage';
 import { TakeAttendancePage, ClassLatestAttendanceRedirect } from './pages/TakeAttendancePage';
 import { CoachSchedulePage } from './pages/CoachSchedulePage';
 import { PrivateAttendancePage } from './pages/PrivateAttendancePage';
@@ -245,6 +246,7 @@ export default function App() {
           <Route path="/web/videos/:id" element={<WebVideoForm />} />
           <Route path="/web/feedback" element={<WebFeedbackPage />} />
           <Route path="/change-log" element={<ChangeLogPage />} />
+          <Route path="/reports/strategy" element={<StrategyReportPage />} />
           <Route path="/reports/by-month" element={<ReportByMonthPage />} />
           <Route path="/reports/by-private" element={<ReportByPrivatePage />} />
           <Route path="/reports/by-semester" element={<ReportBySemesterPage />} />

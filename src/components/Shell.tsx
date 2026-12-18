@@ -164,6 +164,8 @@ const FULL_NAV: NavEntry[] = [
     label: 'Reports',
     icon: BarChart3,
     children: [
+      // SiteMaster only (access catalog + API).
+      { to: '/reports/strategy', label: 'Strategy', icon: BarChart3, superOnly: true },
       { to: '/reports/by-month', label: 'By Month', icon: BarChart3, superOnly: true },
       { to: '/reports/by-semester', label: 'By Semester', icon: BarChart3, superOnly: true },
       { to: '/reports/by-coach', label: 'By Coach', icon: BarChart3, superOnly: true },

@@ -66,6 +66,7 @@ const PAGES: Page[] = [
   { label: 'Website · Videos', to: '/web/videos', icon: Globe, superOnly: true },
   { label: 'Website · Feedback', to: '/web/feedback', icon: Globe, superOnly: true },
   // Reports (super users)
+  { label: 'Reports · Strategy', to: '/reports/strategy', icon: BarChart3, superOnly: true, keywords: 'best coach owner growth renewal branches' },
   { label: 'Reports · By Month', to: '/reports/by-month', icon: BarChart3, superOnly: true },
   { label: 'Reports · By Semester', to: '/reports/by-semester', icon: BarChart3, superOnly: true },
   { label: 'Reports · By Coach', to: '/reports/by-coach', icon: BarChart3, superOnly: true },
