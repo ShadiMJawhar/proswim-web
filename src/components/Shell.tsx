@@ -6,7 +6,7 @@ import {
   BookOpen, CreditCard, Trophy, LayoutDashboard, LogOut, Waves,
   PanelLeftClose, PanelLeftOpen, ChevronDown, Layers, Wrench, Wand2,
   Menu, X, Newspaper, Inbox, Megaphone, Medal, MapPin, CalendarX,
-  Smartphone, MessageCircle, Settings, Bell, Wallet, Receipt, Truck,
+  ListChecks, Smartphone, MessageCircle, Settings, Bell, Wallet, Receipt, Truck,
   Shield, Clock, MessageSquare, BarChart3, History, CalendarPlus, Globe, Search, ShieldCheck, Home, PowerOff, KeyRound, Sparkles,
 } from 'lucide-react';
 import { getStoredUser, clearAuth, apiRequest, isSuperUser } from '../api/portalApi';
@@ -58,6 +58,7 @@ const FULL_NAV: NavEntry[] = [
       { to: '/competitions', label: 'Competitions', icon: Trophy },
     ],
   },
+  { to: '/follow-ups', label: 'Follow-ups', icon: ListChecks },
   {
     label: 'Group',
     icon: CalendarDays,

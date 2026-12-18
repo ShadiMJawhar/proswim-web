@@ -55,6 +55,7 @@ import { AddonFormPage } from './pages/AddonFormPage';
 import { AttendanceSummaryPage, AttendanceDetailsPage } from './pages/AttendanceReports';
 import { FeedbackDashboardPage } from './pages/FeedbackDashboardPage';
 import { StrategyReportPage } from './pages/StrategyReportPage';
+import { FollowUpsPage } from './pages/FollowUpsPage';
 import { TakeAttendancePage, ClassLatestAttendanceRedirect } from './pages/TakeAttendancePage';
 import { CoachSchedulePage } from './pages/CoachSchedulePage';
 import { PrivateAttendancePage } from './pages/PrivateAttendancePage';
@@ -211,6 +212,7 @@ export default function App() {
           <Route path="/change-requests" element={<ChangeRequestsPage />} />
           <Route path="/announcements" element={<AnnouncementsPage />} />
           <Route path="/notifications-list" element={<NotificationsListPage />} />
+          <Route path="/follow-ups" element={<FollowUpsPage />} />
           <Route path="/feedback" element={<FeedbackDashboardPage />} />
           <Route path="/expenses" element={<ExpensesListPage />} />
           <Route path="/expenses/:id" element={<ExpenseForm />} />

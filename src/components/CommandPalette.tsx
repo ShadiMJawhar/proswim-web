@@ -50,6 +50,7 @@ const PAGES: Page[] = [
   { label: 'Bulk WhatsApp / Email / Push', to: '/bulk-whatsapp', icon: MessageSquare, keywords: 'message communicate blast' },
   { label: 'News', to: '/news', icon: Megaphone },
   { label: 'Announcements', to: '/announcements', icon: Megaphone, keywords: 'notify push' },
+  { label: 'Follow-ups', to: '/follow-ups', icon: ClipboardCheck, keywords: 'call talk parent renew unpaid absent quiet' },
   { label: 'Feedback', to: '/feedback', icon: MessageSquare, keywords: 'survey rating' },
   { label: 'Timesheets', to: '/payroll/timesheets', icon: Clock, keywords: 'payroll salary' },
   { label: 'Payroll Add-ons', to: '/payroll/addons', icon: Wallet, keywords: 'bonus loan penalty' },
