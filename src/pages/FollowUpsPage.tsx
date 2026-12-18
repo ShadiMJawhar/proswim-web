@@ -7,16 +7,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertCircle, CalendarX, Check, ChevronLeft, Clock, CreditCard, Hourglass, Loader2, LogOut, MessageCircle, Moon, Phone, PhoneMissed,
-  RefreshCw, Sprout, Users, UserX, Wallet,
+  Link2, RefreshCw, Sprout, Star, Users, UserX, Wallet,
 } from 'lucide-react';
 import { apiRequest, getStoredUser, isSuperUser } from '../api/portalApi';
 import { useAccess } from '../components/AccessProvider';
+import { FormsTab, ReviewCard } from '../components/FollowUpForms';
 import { PageHero } from '../components/PageHero';
+import { BTN, DUNES, INPUT, PANEL, PRIMARY, TH, addDays, and, day, failText, plural, type FormsData } from '../lib/followUps';
 import { NEW_TAB } from '../lib/history';
 import { waDigits } from '../lib/phone';
 import { useUrlParam } from '../lib/urlState';
 
-type Key = 'ending' | 'notback' | 'absent' | 'unpaidP' | 'unpaidG' | 'new' | 'quiet';
+type Key = 'rating' | 'ending' | 'notback' | 'absent' | 'unpaidP' | 'unpaidG' | 'new' | 'quiet';
 interface Log { id: number; at: string; by: string; reasons: Key[]; renewing: boolean; noAnswer: boolean; pay: string | null; call: string | null; leave: string | null; note: string | null; next: string }
 interface Item {
   id: number; first: string; last: string; age: number | null; service: string; coach: string; phone: string; amount: number;
@@ -33,9 +35,9 @@ interface ResultData {
 }
 type Icon = React.ComponentType<{ className?: string }>;
 
-const DUNES = 13;
 const BRANCH = 'Dunes';
 const REASON: Record<Key, { label: string; when: string; icon: Icon }> = {
+  rating: { label: 'Low rating', when: 'Rated the coach, the progress or ProSwim 3 of 5 or less in the last 30 days', icon: Star },
   ending: { label: 'Package ending', when: '2 private sessions or fewer left, and still coming', icon: Hourglass },
   notback: { label: 'Not back', when: 'Semester ended, with no new registration or private package', icon: CalendarX },
   absent: { label: 'Absent', when: 'Missed the last 3 group sessions', icon: UserX },
@@ -48,26 +50,20 @@ const KEYS = Object.keys(REASON) as Key[];
 const LEAVE = ['Price', 'Time does not fit', 'Travelling', 'Health', 'Not happy with the coach', 'No progress seen', 'School or exams', 'Other activity', 'Reached the goal', 'Other'];
 
 const usd = (n: number) => `$${n.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
-const parse = (iso: string) => { const [y, m, d] = iso.slice(0, 10).split('-').map(Number); return new Date(y, m - 1, d); };
-const toIso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const addDays = (iso: string, n: number) => { const d = parse(iso); d.setDate(d.getDate() + n); return toIso(d); };
-const day = (iso: string) => parse(iso).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).replace(',', '');
-const and = (a: string[]) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`);
 const digits = (p: string) => p.replace(/\D/g, '');
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const has = (i: Item, k: Key) => i.reasons.some((r) => r.key === k);
 const fullName = (i: Item) => `${i.first} ${i.last}`.trim();
-const failText = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong. Try again.');
 
 /** What was saved, in words. */
 function logText(l: Log): string {
   if (l.leave) return `Leaving: ${l.leave}`;
   if (l.noAnswer) return 'No answer';
-  return [l.renewing && 'Coming back or renewing', l.pay && `Will pay on ${day(l.pay)}`, l.call && `Call again on ${day(l.call)}`].filter(Boolean).join('. ');
+  return [l.renewing && 'Continuing or renewing', l.pay && `Will pay on ${day(l.pay)}`, l.call && `Call again on ${day(l.call)}`].filter(Boolean).join('. ');
 }
 
 function draftMessage(i: Item): string {
   const n = i.first, L: string[] = [];
+  if (has(i, 'rating')) L.push(`Thank you for your feedback about ${n}. We would like to understand it better and improve. When can we call you?`);
   if (has(i, 'new')) L.push(`We are happy to have ${n} with us. How are the first sessions going? Is there anything you would like us to change?`);
   if (has(i, 'absent')) L.push(`We missed ${n} in the last sessions. Is everything all right?`);
   if (has(i, 'ending')) L.push(`${n} is at the end of the private package. Shall we keep the same time and coach for the next one?`);
@@ -77,22 +73,17 @@ function draftMessage(i: Item): string {
   return `Hello, this is ProSwim ${BRANCH}. ${L.join(' ')}`;
 }
 
-const PANEL = 'bg-white border border-slate-200 rounded-xl';
-const BTN = 'inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-pswm-tint disabled:opacity-50 disabled:cursor-default cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pswm';
-const PRIMARY = 'inline-flex items-center justify-center gap-1.5 rounded-lg bg-pswm px-4 py-2 text-sm font-semibold text-white hover:bg-pswm-dark disabled:opacity-40 disabled:cursor-default cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pswm';
 const CHIP = (on: boolean) => `shrink-0 rounded-full border px-3 py-1 text-xs font-semibold cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pswm ${on ? 'bg-pswm border-pswm text-white' : 'bg-white border-slate-300 text-slate-600 hover:bg-pswm-tint'}`;
-const INPUT = 'rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus-visible:outline-2 focus-visible:outline-pswm';
-const TH = 'px-4 py-2.5 text-xs font-semibold text-slate-600 text-left';
 
 // ── One student: why, message, answer ────────────────────────────────────────
 type Out = 'renew' | 'pay' | 'call' | 'none' | 'leave';
 const OUTS: { key: Out; label: string; icon: Icon }[] = [
-  { key: 'renew', label: 'Coming back or renewing', icon: Check }, { key: 'pay', label: 'Will pay on a date', icon: Wallet },
+  { key: 'renew', label: 'Continuing or renewing', icon: Check }, { key: 'pay', label: 'Will pay on a date', icon: Wallet },
   { key: 'call', label: 'Call again', icon: Clock }, { key: 'none', label: 'No answer', icon: PhoneMissed }, { key: 'leave', label: 'Leaving', icon: LogOut },
 ];
 
-function Detail({ item, today, canSave, siblings, onSelect, onBack, onSaved }: {
-  item: Item; today: string; canSave: boolean; siblings: Item[];
+function Detail({ item, today, canSave, siblings, forms, reloadForms, onSelect, onBack, onSaved }: {
+  item: Item; today: string; canSave: boolean; siblings: Item[]; forms: FormsData | null; reloadForms: () => Promise<void>;
   onSelect: (id: number) => void; onBack: () => void; onSaved: (ids: number[], batch: string) => void;
 }) {
   const [outs, setOuts] = useState<Set<Out>>(new Set());
@@ -105,6 +96,17 @@ function Detail({ item, today, canSave, siblings, onSelect, onBack, onSaved }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  const [linking, setLinking] = useState('');
+  const open = forms?.open.filter((f) => f.studentId === item.id) ?? [], answer = forms?.review.find((a) => a.studentId === item.id);
+  const addLink = async () => {
+    setLinking('busy');
+    try {
+      const r = await apiRequest<{ url: string }>('/api/portal/followup-forms/link', { method: 'POST', body: JSON.stringify({ locationId: DUNES, studentId: item.id }) });
+      setText((t) => (t.includes(r.url) ? t : `${t.trim()}\n\nPlease also complete the missing information about ${item.first}, it takes 2 minutes: ${r.url}`));
+      setLinking('');
+      void reloadForms();
+    } catch (e) { setLinking(failText(e)); }
+  };
   const wa = waDigits(item.phone);   // null: not a number WhatsApp can dial
 
   const toggle = (k: Out) => setOuts((old) => {
@@ -163,7 +165,7 @@ function Detail({ item, today, canSave, siblings, onSelect, onBack, onSaved }: {
         <section>
           <h3 className="text-sm font-bold text-slate-800">Why we call</h3>
           <ul className="mt-2 space-y-1.5">
-            {item.reasons.map((r, i) => { const R = REASON[r.key]; return <li key={i} className={`flex gap-2 text-sm ${r.amount || r.key === 'absent' ? 'text-orange-800 font-medium' : 'text-slate-700'}`}><R.icon className="size-4 shrink-0 mt-0.5" />{r.text}</li>; })}
+            {item.reasons.map((r, i) => { const R = REASON[r.key]; return <li key={i} className={`flex gap-2 text-sm ${r.amount || r.key === 'absent' || r.key === 'rating' ? 'text-orange-800 font-medium' : 'text-slate-700'}`}><R.icon className="size-4 shrink-0 mt-0.5" />{r.text}</li>; })}
           </ul>
           {siblings.length > 0 && (
             <p className="flex gap-2 mt-3 rounded-lg bg-pswm-tint px-3 py-2 text-sm text-slate-700"><Users className="size-4 shrink-0 mt-0.5 text-pswm" />
@@ -171,6 +173,8 @@ function Detail({ item, today, canSave, siblings, onSelect, onBack, onSaved }: {
             </p>
           )}
         </section>
+
+        {answer && <ReviewCard key={answer.id} a={answer} canSave={canSave} onDone={() => void reloadForms()} />}
 
         <section>
           <h3 className="text-sm font-bold text-slate-800">Earlier contact</h3>
@@ -184,7 +188,10 @@ function Detail({ item, today, canSave, siblings, onSelect, onBack, onSaved }: {
         {item.phone && (
           <section>
             <label htmlFor="fu-msg" className="text-sm font-bold text-slate-800">Message, ready to change and send</label>
-            <textarea id="fu-msg" rows={4} value={text} onChange={(e) => setText(e.target.value)} className={`${INPUT} w-full mt-2 leading-relaxed`} />
+            <textarea id="fu-msg" rows={5} value={text} onChange={(e) => setText(e.target.value)} className={`${INPUT} w-full mt-2 leading-relaxed`} />
+            {canSave && forms?.ready && !text.includes('/f/') && <button type="button" className={`${BTN} !py-1.5 mt-2`} disabled={linking === 'busy'} onClick={addLink}><Link2 className="size-4" />Add the missing-information form</button>}
+            {open.map((f) => <p key={f.id} className="text-xs text-slate-600 mt-2">A {f.kind === 'info' ? 'missing-information' : 'feedback'} form is open until {day(f.expires)}.{f.tries >= 5 && ' It is locked after 5 wrong years; add a new one.'}</p>)}
+            {linking && linking !== 'busy' && <p role="alert" className="text-sm text-red-700 mt-2">{linking}</p>}
           </section>
         )}
 
@@ -219,7 +226,7 @@ function Detail({ item, today, canSave, siblings, onSelect, onBack, onSaved }: {
 }
 
 // ── Today ────────────────────────────────────────────────────────────────────
-function Today({ data, canSave, onSaved }: { data: ListData; canSave: boolean; onSaved: (ids: number[], batch: string, names: string) => void }) {
+function Today({ data, canSave, forms, reloadForms, onSaved }: { data: ListData; canSave: boolean; forms: FormsData | null; reloadForms: () => Promise<void>; onSaved: (ids: number[], batch: string, names: string) => void }) {
   const [filter, setFilter] = useState<Key | ''>('');
   const [everyone, setEveryone] = useState(false);
   const [picked, setPicked] = useState(0);
@@ -277,7 +284,7 @@ function Today({ data, canSave, onSaved }: { data: ListData; canSave: boolean; o
         </ul>
       </div>
       <div className={`min-h-0 ${open ? '' : 'hidden lg:block'}`}>
-        {item ? <Detail key={item.id} item={item} today={data.today} canSave={canSave} siblings={siblingsOf(item)} onSelect={select} onBack={() => setOpen(false)} onSaved={saved} />
+        {item ? <Detail key={item.id} item={item} today={data.today} canSave={canSave} siblings={siblingsOf(item)} forms={forms} reloadForms={reloadForms} onSelect={select} onBack={() => setOpen(false)} onSaved={saved} />
           : <div className={`${PANEL} p-10 text-center text-sm text-slate-600`}>No student selected.</div>}
       </div>
     </div>
@@ -399,6 +406,7 @@ export function FollowUpsPage() {
   const [tab, setTab] = useUrlParam('tab', 'today');
   const [data, setData] = useState<ListData | null>(null);
   const [error, setError] = useState('');
+  const [forms, setForms] = useState<FormsData | null>(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<{ text: string; batch: string } | null>(null);
   const { canEdit } = useAccess();
@@ -409,7 +417,10 @@ export function FollowUpsPage() {
     try { setData(await apiRequest<ListData>(`/api/portal/followups?locationId=${DUNES}`)); setError(''); }
     catch (e) { setError(failText(e)); } finally { setBusy(false); }
   }, []);
-  useEffect(() => { void load(); }, [load]);
+  const loadForms = useCallback(async () => {
+    try { setForms(await apiRequest<FormsData>(`/api/portal/followup-forms?locationId=${DUNES}`)); } catch (e) { setError(failText(e)); }
+  }, []);
+  useEffect(() => { void load(); void loadForms(); }, [load, loadForms]);
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 8000); return () => clearTimeout(t); }, [toast]);
 
   const undo = async () => {
@@ -426,17 +437,17 @@ export function FollowUpsPage() {
     void load();
   };
 
-  const tabs: [string, string, number | null][] = [['today', 'Today', null], ['waiting', 'Promises and call backs', data?.waiting.length ?? null], ['results', 'Results', null], ['rules', 'Reasons and daily list', null]];
+  const tabs: [string, string, number | null][] = [['today', 'Today', null], ['waiting', 'Promises and call backs', data?.waiting.length ?? null], ['forms', 'Forms', forms?.review.length ?? null], ['results', 'Results', null], ['rules', 'Reasons and daily list', null]];
   return (
     <div className="p-4 md:p-8">
-      <PageHero title="Follow-ups" subtitle={data ? `${BRANCH}, ${day(data.today)}` : BRANCH} right={<button type="button" className={`${BTN} !py-1.5`} disabled={busy} onClick={load}><RefreshCw className={`size-4 ${busy ? 'animate-spin' : ''}`} />Refresh</button>} />
+      <PageHero title="Follow-ups" subtitle={data ? `${BRANCH}, ${day(data.today)}` : BRANCH} right={<button type="button" className={`${BTN} !py-1.5`} disabled={busy} onClick={() => { void load(); void loadForms(); }}><RefreshCw className={`size-4 ${busy ? 'animate-spin' : ''}`} />Refresh</button>} />
       <div role="tablist" aria-label="Follow-ups" className="flex gap-5 overflow-x-auto border-b border-slate-200 mb-4 -mt-1">
         {tabs.map(([k, label, n]) => <button key={k} role="tab" type="button" aria-selected={tab === k} onClick={() => setTab(k)} className={`shrink-0 pb-2 text-sm font-semibold border-b-2 cursor-pointer ${tab === k ? 'border-pswm text-pswm' : 'border-transparent text-slate-600 hover:text-slate-800'}`}>{label}{n !== null && n > 0 && <span className="tabular-nums">{` ${n}`}</span>}</button>)}
       </div>
       {error && <div role="alert" className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 text-red-800 text-sm px-4 py-3 mb-4"><AlertCircle className="size-4 shrink-0" />{error}</div>}
       {data && !data.ready && <div className="rounded-xl border border-amber-200 bg-amber-50 text-amber-900 text-sm px-4 py-3 mb-4">The list is live, but answers cannot be saved yet: the follow-up tables are not in the database.</div>}
       {!data && !error && <p className="flex items-center gap-2 text-sm text-slate-600 py-10"><Loader2 className="size-4 animate-spin" />Reading sessions, packages and payments</p>}
-      {data && (tab === 'waiting' ? <Waiting data={data} canSave={canSave} reload={load} /> : tab === 'results' ? <Results /> : tab === 'rules' ? <Rules data={data} reload={load} /> : <Today data={data} canSave={canSave} onSaved={saved} />)}
+      {data && (tab === 'waiting' ? <Waiting data={data} canSave={canSave} reload={load} /> : tab === 'forms' ? (forms && <FormsTab data={forms} canSave={canSave && forms.ready} reload={loadForms} />) : tab === 'results' ? <Results /> : tab === 'rules' ? <Rules data={data} reload={load} /> : <Today data={data} canSave={canSave} forms={forms} reloadForms={loadForms} onSaved={saved} />)}
       {toast && <div role="status" className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-4 rounded-lg bg-pswm-navy text-white text-sm px-4 py-3 max-w-[92vw]"><span>{toast.text}</span><button type="button" className="font-bold underline cursor-pointer" onClick={undo}>Undo</button></div>}
     </div>
   );

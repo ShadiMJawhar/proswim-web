@@ -56,6 +56,7 @@ import { AttendanceSummaryPage, AttendanceDetailsPage } from './pages/Attendance
 import { FeedbackDashboardPage } from './pages/FeedbackDashboardPage';
 import { StrategyReportPage } from './pages/StrategyReportPage';
 import { FollowUpsPage } from './pages/FollowUpsPage';
+import { ParentFormPage } from './pages/ParentFormPage';
 import { TakeAttendancePage, ClassLatestAttendanceRedirect } from './pages/TakeAttendancePage';
 import { CoachSchedulePage } from './pages/CoachSchedulePage';
 import { PrivateAttendancePage } from './pages/PrivateAttendancePage';
@@ -139,6 +140,7 @@ export default function App() {
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="/f/:token" element={<ParentFormPage />} />
         <Route
           element={
             <RequireAuth>
