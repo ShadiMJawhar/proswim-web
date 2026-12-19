@@ -1,7 +1,8 @@
 // Follow-up centre (user 2026-12-18: "who i must talk to", one central person,
 // Dunes first, one branch at a time, one line per student, "online and dynamic"). The reasons are
 // calculated live by GET /api/portal/followups; only the answers are stored.
-// Nothing is sent from here: WhatsApp opens with the text, the person sends it.
+// Dunes: the chat with the parent is on the page and a message goes out from the
+// ProSwim number (FollowUpChat). Elsewhere WhatsApp opens with the text ready.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -11,9 +12,11 @@ import {
 } from 'lucide-react';
 import { apiRequest, getStoredUser, isSuperUser } from '../api/portalApi';
 import { useAccess } from '../components/AccessProvider';
+import { ChatBox, ChatSend } from '../components/FollowUpChat';
 import { FormsTab, ReviewCard } from '../components/FollowUpForms';
 import { PageHero } from '../components/PageHero';
 import { BTN, BranchContext, FIRST_BRANCH, INPUT, PANEL, PRIMARY, TH, addDays, and, day, failText, plural, useBranch, type Branch, type FormsData } from '../lib/followUps';
+import { useChat } from '../lib/followUpChat';
 import { NEW_TAB } from '../lib/history';
 import { waDigits } from '../lib/phone';
 import { useUrlParam, useUrlState } from '../lib/urlState';
@@ -107,6 +110,7 @@ function Detail({ item, today, canSave, siblings, forms, reloadForms, onSelect, 
       void reloadForms();
     } catch (e) { setLinking(failText(e)); }
   };
+  const chat = useChat(item.id);
   const wa = waDigits(item.phone);   // null: not a number WhatsApp can dial
 
   const toggle = (k: Out) => setOuts((old) => {
@@ -154,7 +158,7 @@ function Detail({ item, today, canSave, siblings, forms, reloadForms, onSelect, 
           {item.phone && (
             <div className="flex gap-2 items-start">
               <a className={BTN} href={`tel:${wa ? `+${wa}` : item.phone.replace(/\s/g, '')}`}><Phone className="size-4" />Call</a>
-              {wa ? <a className={`${BTN} !border-emerald-700 !text-emerald-800`} href={`https://wa.me/${wa}?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer"><MessageCircle className="size-4" />WhatsApp</a>
+              {chat.state === 'on' || chat.state === 'loading' ? null : wa ? <a className={`${BTN} !border-emerald-700 !text-emerald-800`} href={`https://wa.me/${wa}?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer"><MessageCircle className="size-4" />WhatsApp</a>
                 : <span className="text-xs text-orange-800 max-w-40">WhatsApp cannot use this number. Correct it on the student page.</span>}
             </div>
           )}
@@ -185,11 +189,16 @@ function Detail({ item, today, canSave, siblings, forms, reloadForms, onSelect, 
           )}
         </section>
 
+        <ChatBox chat={chat} name={item.first} />
+
         {item.phone && (
           <section>
             <label htmlFor="fu-msg" className="text-sm font-bold text-slate-800">Message, ready to change and send</label>
             <textarea id="fu-msg" rows={5} value={text} onChange={(e) => setText(e.target.value)} className={`${INPUT} w-full mt-2 leading-relaxed`} />
-            {canSave && forms?.ready && !text.includes('/f/') && <button type="button" className={`${BTN} !py-1.5 mt-2`} disabled={linking === 'busy'} onClick={addLink}><Link2 className="size-4" />Add the missing-information form</button>}
+            <ChatSend chat={chat} text={text} canSave={canSave} onSent={() => setText('')}>
+              {canSave && forms?.ready && !text.includes('/f/') && <button type="button" className={`${BTN} !py-1.5`} disabled={linking === 'busy'} onClick={addLink}><Link2 className="size-4" />Add the missing-information form</button>}
+              {chat.state === 'on' && wa && <a className="text-sm font-semibold text-pswm hover:underline px-1" href={`https://wa.me/${wa}?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer">Open in my own WhatsApp</a>}
+            </ChatSend>
             {open.map((f) => <p key={f.id} className="text-xs text-slate-600 mt-2">A {f.kind === 'info' ? 'missing-information' : 'feedback'} form is open until {day(f.expires)}.{f.tries >= 5 && ' It is locked after 5 wrong years; add a new one.'}</p>)}
             {linking && linking !== 'busy' && <p role="alert" className="text-sm text-red-700 mt-2">{linking}</p>}
           </section>
