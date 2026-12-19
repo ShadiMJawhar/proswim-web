@@ -1,6 +1,12 @@
 // Shared by the Follow-ups page and its Forms tab: styles, dates and texts.
 
-export const DUNES = 13;
+import { createContext, useContext } from 'react';
+
+// One branch at a time (user 2026-12-19); Dunes is the one that opens first.
+export interface Branch { id: number; name: string }
+export const FIRST_BRANCH: Branch = { id: 13, name: 'Dunes' };
+export const BranchContext = createContext<Branch>(FIRST_BRANCH);
+export const useBranch = () => useContext(BranchContext);
 
 export const PANEL = 'bg-white border border-slate-200 rounded-xl';
 export const BTN = 'inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-pswm-tint disabled:opacity-50 disabled:cursor-default cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pswm';

@@ -1,5 +1,5 @@
 // Follow-up centre (user 2026-12-18: "who i must talk to", one central person,
-// Dunes first, one line per student, "online and dynamic"). The reasons are
+// Dunes first, one branch at a time, one line per student, "online and dynamic"). The reasons are
 // calculated live by GET /api/portal/followups; only the answers are stored.
 // Nothing is sent from here: WhatsApp opens with the text, the person sends it.
 
@@ -13,10 +13,10 @@ import { apiRequest, getStoredUser, isSuperUser } from '../api/portalApi';
 import { useAccess } from '../components/AccessProvider';
 import { FormsTab, ReviewCard } from '../components/FollowUpForms';
 import { PageHero } from '../components/PageHero';
-import { BTN, DUNES, INPUT, PANEL, PRIMARY, TH, addDays, and, day, failText, plural, type FormsData } from '../lib/followUps';
+import { BTN, BranchContext, FIRST_BRANCH, INPUT, PANEL, PRIMARY, TH, addDays, and, day, failText, plural, useBranch, type Branch, type FormsData } from '../lib/followUps';
 import { NEW_TAB } from '../lib/history';
 import { waDigits } from '../lib/phone';
-import { useUrlParam } from '../lib/urlState';
+import { useUrlParam, useUrlState } from '../lib/urlState';
 
 type Key = 'rating' | 'ending' | 'notback' | 'absent' | 'unpaidP' | 'unpaidG' | 'new' | 'quiet';
 interface Log { id: number; at: string; by: string; reasons: Key[]; renewing: boolean; noAnswer: boolean; pay: string | null; call: string | null; leave: string | null; note: string | null; next: string }
@@ -25,7 +25,7 @@ interface Item {
   reasons: { key: Key; text: string; amount: number }[]; tries: number; returned: boolean; log: Log[]; next: string | null;
 }
 interface ListData {
-  ready: boolean; locationId: number; today: string; perDay: number; handledToday: number;
+  ready: boolean; locationId: number; branches?: Branch[]; today: string; perDay: number; handledToday: number;
   reasons: { key: Key; on: boolean; students: number; amount: number }[]; todo: Item[]; waiting: Item[];
 }
 interface ResultData {
@@ -35,7 +35,6 @@ interface ResultData {
 }
 type Icon = React.ComponentType<{ className?: string }>;
 
-const BRANCH = 'Dunes';
 const REASON: Record<Key, { label: string; when: string; icon: Icon }> = {
   rating: { label: 'Low rating', when: 'Rated the coach, the progress or ProSwim 3 of 5 or less in the last 30 days', icon: Star },
   ending: { label: 'Package ending', when: '2 private sessions or fewer left, and still coming', icon: Hourglass },
@@ -61,16 +60,16 @@ function logText(l: Log): string {
   return [l.renewing && 'Continuing or renewing', l.pay && `Will pay on ${day(l.pay)}`, l.call && `Call again on ${day(l.call)}`].filter(Boolean).join('. ');
 }
 
-function draftMessage(i: Item): string {
+function draftMessage(i: Item, branch: string): string {
   const n = i.first, L: string[] = [];
   if (has(i, 'rating')) L.push(`Thank you for your feedback about ${n}. We would like to understand it better and improve. When can we call you?`);
   if (has(i, 'new')) L.push(`We are happy to have ${n} with us. How are the first sessions going? Is there anything you would like us to change?`);
   if (has(i, 'absent')) L.push(`We missed ${n} in the last sessions. Is everything all right?`);
   if (has(i, 'ending')) L.push(`${n} is at the end of the private package. Shall we keep the same time and coach for the next one?`);
-  if (has(i, 'notback')) L.push(`Would you like us to find a place for ${n} in the next semester at ${BRANCH}?`);
+  if (has(i, 'notback')) L.push(`Would you like us to find a place for ${n} in the next semester at ${branch}?`);
   if (has(i, 'quiet')) L.push(`We have not seen ${n} for some time and would love a new start together. Which days suit you now?`);
   if (i.amount > 0) L.push(`There is ${L.length ? 'also ' : ''}an open amount of ${usd(i.amount)}. When would it suit you to settle it?`);
-  return `Hello, this is ProSwim ${BRANCH}. ${L.join(' ')}`;
+  return `Hello, this is ProSwim ${branch}. ${L.join(' ')}`;
 }
 
 const CHIP = (on: boolean) => `shrink-0 rounded-full border px-3 py-1 text-xs font-semibold cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pswm ${on ? 'bg-pswm border-pswm text-white' : 'bg-white border-slate-300 text-slate-600 hover:bg-pswm-tint'}`;
@@ -86,13 +85,14 @@ function Detail({ item, today, canSave, siblings, forms, reloadForms, onSelect, 
   item: Item; today: string; canSave: boolean; siblings: Item[]; forms: FormsData | null; reloadForms: () => Promise<void>;
   onSelect: (id: number) => void; onBack: () => void; onSaved: (ids: number[], batch: string) => void;
 }) {
+  const branch = useBranch();
   const [outs, setOuts] = useState<Set<Out>>(new Set());
   const [pay, setPay] = useState(addDays(today, 3));
   const [call, setCall] = useState(addDays(today, 3));
   const [why, setWhy] = useState('');
   const [note, setNote] = useState('');
   const [together, setTogether] = useState(false);
-  const [text, setText] = useState(() => draftMessage(item));
+  const [text, setText] = useState(() => draftMessage(item, branch.name));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -101,7 +101,7 @@ function Detail({ item, today, canSave, siblings, forms, reloadForms, onSelect, 
   const addLink = async () => {
     setLinking('busy');
     try {
-      const r = await apiRequest<{ url: string }>('/api/portal/followup-forms/link', { method: 'POST', body: JSON.stringify({ locationId: DUNES, studentId: item.id }) });
+      const r = await apiRequest<{ url: string }>('/api/portal/followup-forms/link', { method: 'POST', body: JSON.stringify({ locationId: branch.id, studentId: item.id }) });
       setText((t) => (t.includes(r.url) ? t : `${t.trim()}\n\nPlease also complete the missing information about ${item.first}, it takes 2 minutes: ${r.url}`));
       setLinking('');
       void reloadForms();
@@ -130,7 +130,7 @@ function Detail({ item, today, canSave, siblings, forms, reloadForms, onSelect, 
       const r = await apiRequest<{ batch: string; saved: number[] }>('/api/portal/followups', {
         method: 'POST',
         body: JSON.stringify({
-          locationId: DUNES, studentIds: [item.id, ...(together ? siblings.map((s) => s.id) : [])], renewing: outs.has('renew'), noAnswer: outs.has('none'),
+          locationId: branch.id, studentIds: [item.id, ...(together ? siblings.map((s) => s.id) : [])], renewing: outs.has('renew'), noAnswer: outs.has('none'),
           pay: outs.has('pay') ? pay : null, call: outs.has('call') ? call : null, leave: outs.has('leave') ? why : null, note: note.trim() || null,
         }),
       });
@@ -322,15 +322,16 @@ function Waiting({ data, canSave, reload }: { data: ListData; canSave: boolean; 
 
 // ── Results ──────────────────────────────────────────────────────────────────
 function Results() {
+  const branch = useBranch();
   const [days, setDays] = useState(7);
   const [data, setData] = useState<ResultData | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
     let alive = true;
     setError('');
-    apiRequest<ResultData>(`/api/portal/followups/results?locationId=${DUNES}&days=${days}`).then((r) => { if (alive) setData(r); }).catch((e) => { if (alive) setError(failText(e)); });
+    apiRequest<ResultData>(`/api/portal/followups/results?locationId=${branch.id}&days=${days}`).then((r) => { if (alive) setData(r); }).catch((e) => { if (alive) setError(failText(e)); });
     return () => { alive = false; };
-  }, [days]);
+  }, [days, branch.id]);
   if (error) return <p role="alert" className="text-sm text-red-700">{error}</p>;
   if (!data) return <p className="flex items-center gap-2 text-sm text-slate-600"><Loader2 className="size-4 animate-spin" />Loading</p>;
   const most = Math.max(1, ...data.leave.map((l) => l.n));
@@ -365,6 +366,7 @@ function Results() {
 
 // ── Reasons and daily list ───────────────────────────────────────────────────
 function Rules({ data, reload }: { data: ListData; reload: () => Promise<void> }) {
+  const branch = useBranch();
   const [off, setOff] = useState(() => new Set(data.reasons.filter((r) => !r.on).map((r) => r.key)));
   const [per, setPer] = useState(String(data.perDay));
   const [busy, setBusy] = useState(false);
@@ -373,7 +375,7 @@ function Rules({ data, reload }: { data: ListData; reload: () => Promise<void> }
   const n = Number(per), valid = Number.isInteger(n) && n >= 5 && n <= 200;
   const save = async () => {
     setBusy(true); setSaid(null);
-    try { await apiRequest('/api/portal/followups/settings', { method: 'PUT', body: JSON.stringify({ locationId: DUNES, perDay: n, off: [...off] }) }); await reload(); setSaid({ bad: false, text: 'Saved.' }); }
+    try { await apiRequest('/api/portal/followups/settings', { method: 'PUT', body: JSON.stringify({ locationId: branch.id, perDay: n, off: [...off] }) }); await reload(); setSaid({ bad: false, text: 'Saved.' }); }
     catch (e) { setSaid({ bad: true, text: failText(e) }); } finally { setBusy(false); }
   };
   const total = data.todo.length;
@@ -403,6 +405,13 @@ function Rules({ data, reload }: { data: ListData; reload: () => Promise<void> }
 
 // ── Page ─────────────────────────────────────────────────────────────────────
 export function FollowUpsPage() {
+  const [loc, setLoc] = useUrlState('branch', FIRST_BRANCH.id);
+  const [branches, setBranches] = useState<Branch[]>([]);
+  // A new key per branch: nothing of one branch can stay on the screen of another.
+  return <Centre key={loc} loc={loc} branches={branches} setBranches={setBranches} onBranch={setLoc} />;
+}
+
+function Centre({ loc, branches, setBranches, onBranch }: { loc: number; branches: Branch[]; setBranches: (b: Branch[]) => void; onBranch: (id: number) => void }) {
   const [tab, setTab] = useUrlParam('tab', 'today');
   const [data, setData] = useState<ListData | null>(null);
   const [error, setError] = useState('');
@@ -414,12 +423,12 @@ export function FollowUpsPage() {
 
   const load = useCallback(async () => {
     setBusy(true);
-    try { setData(await apiRequest<ListData>(`/api/portal/followups?locationId=${DUNES}`)); setError(''); }
+    try { const d = await apiRequest<ListData>(`/api/portal/followups?locationId=${loc}`); if (d.branches) setBranches(d.branches); setData(d); setError(''); }
     catch (e) { setError(failText(e)); } finally { setBusy(false); }
-  }, []);
+  }, [loc, setBranches]);
   const loadForms = useCallback(async () => {
-    try { setForms(await apiRequest<FormsData>(`/api/portal/followup-forms?locationId=${DUNES}`)); } catch (e) { setError(failText(e)); }
-  }, []);
+    try { setForms(await apiRequest<FormsData>(`/api/portal/followup-forms?locationId=${loc}`)); } catch (e) { setError(failText(e)); }
+  }, [loc]);
   useEffect(() => { void load(); void loadForms(); }, [load, loadForms]);
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 8000); return () => clearTimeout(t); }, [toast]);
 
@@ -437,10 +446,18 @@ export function FollowUpsPage() {
     void load();
   };
 
+  const branch = branches.find((b) => b.id === loc) ?? (loc === FIRST_BRANCH.id ? FIRST_BRANCH : { id: loc, name: '' });
   const tabs: [string, string, number | null][] = [['today', 'Today', null], ['waiting', 'Promises and call backs', data?.waiting.length ?? null], ['forms', 'Forms', forms?.review.length ?? null], ['results', 'Results', null], ['rules', 'Reasons and daily list', null]];
   return (
+    <BranchContext.Provider value={branch}>
     <div className="p-4 md:p-8">
-      <PageHero title="Follow-ups" subtitle={data ? `${BRANCH}, ${day(data.today)}` : BRANCH} right={<button type="button" className={`${BTN} !py-1.5`} disabled={busy} onClick={() => { void load(); void loadForms(); }}><RefreshCw className={`size-4 ${busy ? 'animate-spin' : ''}`} />Refresh</button>} />
+      <PageHero title="Follow-ups" subtitle={[branch.name, data && day(data.today)].filter(Boolean).join(', ')} right={<div className="flex items-center gap-2">
+        {branches.length > 1 && <select aria-label="Branch" value={loc} onChange={(e) => onBranch(Number(e.target.value))} className={`${INPUT} !py-1.5 font-semibold cursor-pointer`}>
+          {!branches.some((b) => b.id === loc) && <option value={loc}>Choose a branch</option>}
+          {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+        </select>}
+        <button type="button" className={`${BTN} !py-1.5`} disabled={busy} onClick={() => { void load(); void loadForms(); }}><RefreshCw className={`size-4 ${busy ? 'animate-spin' : ''}`} />Refresh</button>
+      </div>} />
       <div role="tablist" aria-label="Follow-ups" className="flex gap-5 overflow-x-auto border-b border-slate-200 mb-4 -mt-1">
         {tabs.map(([k, label, n]) => <button key={k} role="tab" type="button" aria-selected={tab === k} onClick={() => setTab(k)} className={`shrink-0 pb-2 text-sm font-semibold border-b-2 cursor-pointer ${tab === k ? 'border-pswm text-pswm' : 'border-transparent text-slate-600 hover:text-slate-800'}`}>{label}{n !== null && n > 0 && <span className="tabular-nums">{` ${n}`}</span>}</button>)}
       </div>
@@ -450,5 +467,6 @@ export function FollowUpsPage() {
       {data && (tab === 'waiting' ? <Waiting data={data} canSave={canSave} reload={load} /> : tab === 'forms' ? (forms && <FormsTab data={forms} canSave={canSave && forms.ready} reload={loadForms} />) : tab === 'results' ? <Results /> : tab === 'rules' ? <Rules data={data} reload={load} /> : <Today data={data} canSave={canSave} forms={forms} reloadForms={loadForms} onSaved={saved} />)}
       {toast && <div role="status" className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-4 rounded-lg bg-pswm-navy text-white text-sm px-4 py-3 max-w-[92vw]"><span>{toast.text}</span><button type="button" className="font-bold underline cursor-pointer" onClick={undo}>Undo</button></div>}
     </div>
+    </BranchContext.Provider>
   );
 }

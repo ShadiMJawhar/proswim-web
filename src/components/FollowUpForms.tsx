@@ -8,7 +8,7 @@ import { Link } from 'react-router-dom';
 import { Loader2, RotateCcw } from 'lucide-react';
 import { apiRequest, getStoredUser, isSuperUser } from '../api/portalApi';
 import { NEW_TAB } from '../lib/history';
-import { BACK, BTN, DUNES, INPUT, PANEL, PRIMARY, TH, day, failText, plural, type Answer, type FormsData, type Kind } from '../lib/followUps';
+import { BACK, BTN, INPUT, PANEL, PRIMARY, TH, day, failText, plural, useBranch, type Answer, type FormsData, type Kind } from '../lib/followUps';
 
 const FORM: Record<Kind, { label: string; text: string }> = {
   feedback: { label: 'Feedback', text: 'How was it? 3 ratings and a comment, under 1 minute.' },
@@ -48,6 +48,7 @@ export function ReviewCard({ a, canSave, onDone }: { a: Answer; canSave: boolean
 }
 
 function SendForm({ data, canSave, reload }: { data: FormsData; canSave: boolean; reload: () => Promise<void> }) {
+  const branch = useBranch();
   const [kind, setKind] = useState<Kind>('feedback');
   const [group, setGroup] = useState('');
   const [msg, setMsg] = useState<Partial<Record<Kind, string>>>({});
@@ -66,16 +67,16 @@ function SendForm({ data, canSave, reload }: { data: FormsData; canSave: boolean
     if (!key || !data.ready) return;
     let alive = true;
     setWho(null); setSure(false);
-    apiRequest<Audience>(`/api/portal/followup-forms/audience?locationId=${DUNES}&group=${encodeURIComponent(key)}&kind=${kind}`)
+    apiRequest<Audience>(`/api/portal/followup-forms/audience?locationId=${branch.id}&group=${encodeURIComponent(key)}&kind=${kind}`)
       .then((r) => { if (alive) setWho(r); }).catch((e) => { if (alive) setSaid({ bad: true, text: failText(e) }); });
     return () => { alive = false; };
-  }, [key, kind, data.ready, sent]);
+  }, [key, kind, data.ready, sent, branch.id]);
 
   const send = async () => {
     if (!who) return;
     setBusy(true); setSaid(null);
     try {
-      const r = await apiRequest<{ students: number; parents: number }>('/api/portal/followup-forms/send', { method: 'POST', body: JSON.stringify({ locationId: DUNES, group: key, kind, message: text, parents: who.parents }) });
+      const r = await apiRequest<{ students: number; parents: number }>('/api/portal/followup-forms/send', { method: 'POST', body: JSON.stringify({ locationId: branch.id, group: key, kind, message: text, parents: who.parents }) });
       setSaid({ bad: false, text: `Sending to ${plural(r.parents, 'parent')}. It takes about ${plural(Math.max(1, Math.ceil(r.parents * 4 / 60)), 'minute')}; you can close this page.` });
       await reload();
     } catch (e) { setSaid({ bad: true, text: failText(e) }); } finally { setBusy(false); setSure(false); }
@@ -110,7 +111,7 @@ function SendForm({ data, canSave, reload }: { data: FormsData; canSave: boolean
       {canSave && who && who.parents > 0 && (
         sure ? (
           <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 flex flex-wrap items-center gap-3">
-            <b className="text-sm text-amber-900 flex-1 min-w-52">Send WhatsApp messages to {plural(who.parents, 'parent')} now?</b>
+            <b className="text-sm text-amber-900 flex-1 min-w-52">Send WhatsApp messages to {plural(who.parents, 'parent')} of {branch.name} now?</b>
             <button type="button" className={`${PRIMARY} !py-1.5`} disabled={busy} onClick={send}>{busy && <Loader2 className="size-4 animate-spin" />}Yes, send</button>
             <button type="button" className={`${BTN} !py-1.5`} disabled={busy} onClick={() => setSure(false)}>Cancel</button>
           </div>
@@ -130,6 +131,7 @@ const AUTO: { key: keyof FormsData['auto']; label: string; text: string }[] = [
 
 export function FormsTab({ data, canSave, reload }: { data: FormsData; canSave: boolean; reload: () => Promise<void> }) {
   const [error, setError] = useState('');
+  const branch = useBranch();
   const boss = canSave && isSuperUser(getStoredUser());
   const waiting = data.sent.some((b) => b.waiting > 0);
   // While messages go out, show the progress.
@@ -181,7 +183,7 @@ export function FormsTab({ data, canSave, reload }: { data: FormsData; canSave: 
             <h2 className="text-sm font-bold text-slate-800">Send automatically</h2>
             <div className="divide-y divide-slate-100">{AUTO.map((a) => (
               <div key={a.key} className="grid grid-cols-[40px_1fr] gap-3 py-3">
-                <button type="button" role="switch" aria-checked={data.auto[a.key]} aria-label={a.label} disabled={!boss} onClick={() => act('/auto', 'PUT', { locationId: DUNES, ...data.auto, [a.key]: !data.auto[a.key] })}
+                <button type="button" role="switch" aria-checked={data.auto[a.key]} aria-label={a.label} disabled={!boss} onClick={() => act('/auto', 'PUT', { locationId: branch.id, ...data.auto, [a.key]: !data.auto[a.key] })}
                   className={`mt-0.5 h-[22px] w-10 rounded-full p-[3px] cursor-pointer disabled:cursor-default disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pswm ${data.auto[a.key] ? 'bg-pswm' : 'bg-slate-400'}`}><span className={`block size-4 rounded-full bg-white transition-transform ${data.auto[a.key] ? 'translate-x-[18px]' : ''}`} /></button>
                 <p className="text-sm"><b className="text-slate-800">{a.label}</b><span className="block text-xs text-slate-600">{a.text}</span></p>
               </div>
