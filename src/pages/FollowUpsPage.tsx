@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { apiRequest, getStoredUser, isSuperUser } from '../api/portalApi';
 import { useAccess } from '../components/AccessProvider';
-import { ChatBox, ChatSend } from '../components/FollowUpChat';
+import { ChatWindow } from '../components/FollowUpChat';
 import { FormsTab, ReviewCard } from '../components/FollowUpForms';
 import { PageHero } from '../components/PageHero';
 import { BTN, BranchContext, FIRST_BRANCH, INPUT, PANEL, PRIMARY, TH, addDays, and, day, failText, plural, useBranch, type Branch, type FormsData } from '../lib/followUps';
@@ -84,9 +84,9 @@ const OUTS: { key: Out; label: string; icon: Icon }[] = [
   { key: 'call', label: 'Call again', icon: Clock }, { key: 'none', label: 'No answer', icon: PhoneMissed }, { key: 'leave', label: 'Leaving', icon: LogOut },
 ];
 
-function Detail({ item, today, canSave, siblings, forms, reloadForms, onSelect, onBack, onSaved }: {
+function Detail({ item, today, canSave, siblings, forms, reloadForms, chatOpen, setChatOpen, onSelect, onBack, onSaved }: {
   item: Item; today: string; canSave: boolean; siblings: Item[]; forms: FormsData | null; reloadForms: () => Promise<void>;
-  onSelect: (id: number) => void; onBack: () => void; onSaved: (ids: number[], batch: string) => void;
+  chatOpen: boolean; setChatOpen: (open: boolean) => void; onSelect: (id: number) => void; onBack: () => void; onSaved: (ids: number[], batch: string) => void;
 }) {
   const branch = useBranch();
   const [outs, setOuts] = useState<Set<Out>>(new Set());
@@ -111,6 +111,7 @@ function Detail({ item, today, canSave, siblings, forms, reloadForms, onSelect, 
     } catch (e) { setLinking(failText(e)); }
   };
   const chat = useChat(item.id);
+  const closeChat = useCallback(() => setChatOpen(false), [setChatOpen]);
   const wa = waDigits(item.phone);   // null: not a number WhatsApp can dial
 
   const toggle = (k: Out) => setOuts((old) => {
@@ -142,8 +143,17 @@ function Detail({ item, today, canSave, siblings, forms, reloadForms, onSelect, 
     } catch (e) { setError(failText(e)); setBusy(false); }
   };
 
+  // With a chat, the message is written in the chat window; without one, on this panel.
+  const inWindow = chat.state === 'on' || chat.state === 'loading';
+  const formButton = canSave && forms?.ready && !text.includes('/f/') && <button type="button" className={`${BTN} !py-1.5`} disabled={linking === 'busy'} onClick={addLink}><Link2 className="size-4" />Add the missing-information form</button>;
+  const formNotes = <>
+    {open.map((f) => <p key={f.id} className="text-xs text-slate-600 mt-2">A {f.kind === 'info' ? 'missing-information' : 'feedback'} form is open until {day(f.expires)}.{f.tries >= 5 && ' It is locked after 5 wrong years; add a new one.'}</p>)}
+    {linking && linking !== 'busy' && <p role="alert" className="text-sm text-red-700 mt-2">{linking}</p>}
+  </>;
+
   return (
-    <div className={`${PANEL} flex flex-col lg:max-h-full lg:overflow-y-auto`} data-testid="detail">
+    <>
+    <div className={`${PANEL} flex flex-col min-h-0 lg:max-h-full lg:overflow-y-auto`} data-testid="detail">
       <div className="p-5 border-b border-slate-100">
         <button type="button" className="lg:hidden inline-flex items-center gap-1 text-sm font-semibold text-pswm mb-3 cursor-pointer" onClick={onBack}><ChevronLeft className="size-4" />Back to the list</button>
         <div className="flex flex-wrap justify-between gap-3">
@@ -158,7 +168,7 @@ function Detail({ item, today, canSave, siblings, forms, reloadForms, onSelect, 
           {item.phone && (
             <div className="flex gap-2 items-start">
               <a className={BTN} href={`tel:${wa ? `+${wa}` : item.phone.replace(/\s/g, '')}`}><Phone className="size-4" />Call</a>
-              {chat.state === 'on' || chat.state === 'loading' ? null : wa ? <a className={`${BTN} !border-emerald-700 !text-emerald-800`} href={`https://wa.me/${wa}?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer"><MessageCircle className="size-4" />WhatsApp</a>
+              {inWindow ? <button type="button" className={`${BTN} !border-emerald-700 !text-emerald-800 min-[90rem]:hidden`} onClick={() => setChatOpen(true)}><MessageCircle className="size-4" />WhatsApp chat</button> : wa ? <a className={`${BTN} !border-emerald-700 !text-emerald-800`} href={`https://wa.me/${wa}?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer"><MessageCircle className="size-4" />WhatsApp</a>
                 : <span className="text-xs text-orange-800 max-w-40">WhatsApp cannot use this number. Correct it on the student page.</span>}
             </div>
           )}
@@ -189,18 +199,12 @@ function Detail({ item, today, canSave, siblings, forms, reloadForms, onSelect, 
           )}
         </section>
 
-        <ChatBox chat={chat} name={item.first} />
-
-        {item.phone && (
+        {item.phone && !inWindow && (
           <section>
             <label htmlFor="fu-msg" className="text-sm font-bold text-slate-800">Message, ready to change and send</label>
             <textarea id="fu-msg" rows={5} value={text} onChange={(e) => setText(e.target.value)} className={`${INPUT} w-full mt-2 leading-relaxed`} />
-            <ChatSend chat={chat} text={text} canSave={canSave} onSent={() => setText('')}>
-              {canSave && forms?.ready && !text.includes('/f/') && <button type="button" className={`${BTN} !py-1.5`} disabled={linking === 'busy'} onClick={addLink}><Link2 className="size-4" />Add the missing-information form</button>}
-              {chat.state === 'on' && wa && <a className="text-sm font-semibold text-pswm hover:underline px-1" href={`https://wa.me/${wa}?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer">Open in my own WhatsApp</a>}
-            </ChatSend>
-            {open.map((f) => <p key={f.id} className="text-xs text-slate-600 mt-2">A {f.kind === 'info' ? 'missing-information' : 'feedback'} form is open until {day(f.expires)}.{f.tries >= 5 && ' It is locked after 5 wrong years; add a new one.'}</p>)}
-            {linking && linking !== 'busy' && <p role="alert" className="text-sm text-red-700 mt-2">{linking}</p>}
+            <div className="mt-2">{formButton}</div>
+            {formNotes}
           </section>
         )}
 
@@ -231,6 +235,11 @@ function Detail({ item, today, canSave, siblings, forms, reloadForms, onSelect, 
         </div>
       )}
     </div>
+    <ChatWindow chat={chat} name={item.first} text={text} setText={setText} canSave={canSave} open={chatOpen} onClose={closeChat}
+      tools={<>{formButton}{wa && <a className="text-sm font-semibold text-pswm hover:underline px-1" href={`https://wa.me/${wa}?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer">Open in my own WhatsApp</a>}</>}>
+      {formNotes}
+    </ChatWindow>
+    </>
   );
 }
 
@@ -240,6 +249,7 @@ function Today({ data, canSave, forms, reloadForms, onSaved }: { data: ListData;
   const [everyone, setEveryone] = useState(false);
   const [picked, setPicked] = useState(0);
   const [open, setOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
 
   const room = Math.max(0, data.perDay - data.handledToday);
@@ -269,7 +279,7 @@ function Today({ data, canSave, forms, reloadForms, onSaved }: { data: ListData;
   };
 
   return (
-    <div ref={box} className="grid grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(300px,380px)_minmax(0,1fr)] gap-4 lg:h-[calc(100vh-190px)] lg:min-h-[480px]">
+    <div ref={box} className="grid grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(300px,380px)_minmax(0,1fr)] min-[90rem]:has-[[data-testid=chat]]:grid-cols-[300px_minmax(0,1fr)] gap-4 lg:h-[calc(100vh-190px)] lg:min-h-[480px]">
       <div className={`${PANEL} flex-col min-h-0 ${open ? 'hidden lg:flex' : 'flex'}`}>
         <div className="p-4 border-b border-slate-100">
           <p className="font-bold text-slate-800" data-testid="progress">{goal - done > 0 ? `${plural(goal - done, 'student')} to follow up today` : 'Today’s list is finished'}</p>
@@ -292,8 +302,8 @@ function Today({ data, canSave, forms, reloadForms, onSaved }: { data: ListData;
           {list.length === 0 && <li className="p-8 text-center text-sm text-slate-600">{filter ? 'Nobody left for this reason. Choose another one above.' : data.todo.length ? 'Everyone on today’s list was contacted. The next students come tomorrow.' : 'Nobody needs a follow-up now.'}</li>}
         </ul>
       </div>
-      <div className={`min-h-0 ${open ? '' : 'hidden lg:block'}`}>
-        {item ? <Detail key={item.id} item={item} today={data.today} canSave={canSave} siblings={siblingsOf(item)} forms={forms} reloadForms={reloadForms} onSelect={select} onBack={() => setOpen(false)} onSaved={saved} />
+      <div className={`min-h-0 grid-cols-[minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] min-[90rem]:has-[[data-testid=chat]]:grid-cols-[minmax(0,1fr)_minmax(340px,45%)] gap-4 ${open ? 'grid' : 'hidden lg:grid'}`}>
+        {item ? <Detail key={item.id} item={item} today={data.today} canSave={canSave} siblings={siblingsOf(item)} forms={forms} reloadForms={reloadForms} chatOpen={chatOpen} setChatOpen={setChatOpen} onSelect={select} onBack={() => setOpen(false)} onSaved={saved} />
           : <div className={`${PANEL} p-10 text-center text-sm text-slate-600`}>No student selected.</div>}
       </div>
     </div>

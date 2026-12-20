@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiRequest, getStoredUser } from '../api/portalApi';
-import { failText, useBranch } from './followUps';
+import { FIRST_BRANCH, failText, useBranch } from './followUps';
 
 interface Msg { id: string; me: boolean; kind: string; text: string; quote: string | null; at: number }
 interface ChatData { canChat: boolean; why?: string; to?: string; more?: boolean; messages?: Msg[] }
@@ -62,7 +62,7 @@ export function useChat(studentId: number): Chat {
     } catch (e) { setError(failText(e)); void load(); return false; } finally { setBusy(false); }
   };
   return {
-    state: !allowed || (data && !data.canChat) ? 'off' : data ? 'on' : failed ? 'failed' : 'loading', data, pending, busy, error: error || (data && failed ? 'The chat could not be updated. It tries again by itself.' : ''),
+    state: !allowed || (data && !data.canChat) ? 'off' : data ? 'on' : failed ? 'failed' : branch.id === FIRST_BRANCH.id ? 'loading' : 'off', data, pending, busy, error: error || (data && failed ? 'The chat could not be updated. It tries again by itself.' : ''),
     reload: () => { setFailed(false); void load(); }, older: () => setLimit((n) => (n < 200 ? 200 : 1000)), send,
   };
 }
