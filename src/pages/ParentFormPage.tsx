@@ -11,7 +11,14 @@ const KEY = import.meta.env.VITE_API_KEY || 'dev-api-key-12345';
 interface Form { state: string; kind?: 'feedback' | 'info'; first?: string; branch?: string; expires?: string; askBack?: boolean; coach?: string | null; about?: 'Group' | 'Private' | null }
 interface Reply { ok?: boolean; low?: boolean; state?: string; message?: string; branch?: string }
 
+// /f/preview-feedback and /f/preview-info: the same page with an invented child, for staff. It never asks the server.
+const isPreview = (token: string) => token === 'preview-feedback' || token === 'preview-info';
 async function call(token: string, path = '', body?: unknown): Promise<{ status: number; data: Form & Reply }> {
+  if (isPreview(token)) {
+    if (!body) return { status: 200, data: { state: 'open', kind: token === 'preview-info' ? 'info' : 'feedback', first: 'Karim', branch: 'Dunes', askBack: true, coach: 'Coach Sami', about: 'Group' } };
+    const b = body as { coach?: number; progress?: number; recommend?: number };
+    return { status: 200, data: { state: 'answered', ok: true, low: Math.min(b.coach ?? 5, b.progress ?? 5, b.recommend ?? 5) <= 3 } };
+  }
   const r = await fetch(`${API}/api/public/form/${encodeURIComponent(token)}${path}`, {
     method: body ? 'POST' : 'GET', headers: { 'X-API-KEY': KEY, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, cache: 'no-store',
   });
@@ -169,6 +176,7 @@ export function ParentFormPage() {
     <div className="min-h-dvh bg-white">
       <main className="mx-auto max-w-[440px] px-5 pt-7 pb-14 space-y-5 text-base">
         <img src={`${import.meta.env.BASE_URL}ProSwimLogo.png`} alt="ProSwim" className="h-9 w-auto" />
+        {isPreview(token) && <p className="rounded-lg bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-sm font-semibold text-amber-900">This is only an example. Nothing you enter here is saved.</p>}
         {end ? <div role="status" className="space-y-2"><h1 className="text-2xl font-bold text-slate-800">{end[0]}</h1><p className="text-slate-700">{end[1]}</p></div>
           : !f ? <p className="text-slate-600">Opening the form</p>
           : f.kind === 'feedback' ? <FeedbackForm f={f} token={token} onEnd={finish} /> : <InfoForm f={f} token={token} onEnd={finish} />}

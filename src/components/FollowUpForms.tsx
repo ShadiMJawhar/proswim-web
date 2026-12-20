@@ -3,18 +3,20 @@
 // "send it to all people in semester"). Sending is confirmed with the exact number
 // of parents; answers with missing information wait here for approval.
 
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Loader2, RotateCcw } from 'lucide-react';
+import { ChevronDown, Loader2, RotateCcw } from 'lucide-react';
 import { apiRequest, getStoredUser, isSuperUser } from '../api/portalApi';
+import { FormAnswers } from './FormAnswers';
 import { NEW_TAB } from '../lib/history';
-import { BACK, BTN, INPUT, PANEL, PRIMARY, TH, day, failText, plural, useBranch, type Answer, type FormsData, type Kind } from '../lib/followUps';
+import { BACK, BTN, INPUT, PANEL, PRIMARY, TH, and, day, failText, plural, useBranch, type Answer, type FormsData, type Kind } from '../lib/followUps';
 
 const FORM: Record<Kind, { label: string; text: string }> = {
   feedback: { label: 'Feedback', text: 'How was it? 3 ratings and a comment, under 1 minute.' },
   info: { label: 'Missing information', text: 'Emergency contact, medical notes, brothers and sisters. About 2 minutes.' },
 };
-interface Audience { students: number; send: number; parents: number; already: number; noPhone: number; noMessages: number }
+interface Audience { students: number; send: number; parents: number; already: number; noPhone: number; noMessages: number; list: { id: number; name: string; phone: string }[] }
+const TEST_PHONE = 'portalFormTestPhone';
 
 /** One answered form: what the parent wrote, what is saved now, approve or not. */
 export function ReviewCard({ a, canSave, onDone }: { a: Answer; canSave: boolean; onDone: () => void }) {
@@ -56,6 +58,11 @@ function SendForm({ data, canSave, reload }: { data: FormsData; canSave: boolean
   const [sure, setSure] = useState(false);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ bad: boolean; text: string } | null>(null);
+  const [off, setOff] = useState<Set<string>>(new Set());   // parents (phones) taken out by hand
+  const [pick, setPick] = useState(false);
+  const [find, setFind] = useState('');
+  const [test, setTest] = useState(() => localStorage.getItem(TEST_PHONE) ?? '');
+  const [tested, setTested] = useState<{ bad: boolean; text: string } | null>(null);
 
   const groups = data.groups.filter((g) => kind === 'info' || g.ended);
   const chosen = groups.find((g) => g.key === group) ?? groups[0];
@@ -66,17 +73,31 @@ function SendForm({ data, canSave, reload }: { data: FormsData; canSave: boolean
   useEffect(() => {
     if (!key || !data.ready) return;
     let alive = true;
-    setWho(null); setSure(false);
+    setWho(null); setSure(false); setOff(new Set()); setFind('');
     apiRequest<Audience>(`/api/portal/followup-forms/audience?locationId=${branch.id}&group=${encodeURIComponent(key)}&kind=${kind}`)
       .then((r) => { if (alive) setWho(r); }).catch((e) => { if (alive) setSaid({ bad: true, text: failText(e) }); });
     return () => { alive = false; };
   }, [key, kind, data.ready, sent, branch.id]);
 
+  // One line per parent: brothers and sisters share the message.
+  const parents = useMemo(() => {
+    const m = new Map<string, { phone: string; names: string[]; ids: number[] }>();
+    for (const s of who?.list ?? []) { const p = m.get(s.phone) ?? { phone: s.phone, names: [], ids: [] }; p.names.push(s.name); p.ids.push(s.id); m.set(s.phone, p); }
+    return [...m.values()];
+  }, [who]);
+  const to = parents.filter((p) => !off.has(p.phone)), ids = to.flatMap((p) => p.ids);
+  const sendTest = async () => {
+    setBusy(true); setTested(null);
+    try {
+      const r = await apiRequest<{ to: string }>('/api/portal/followup-forms/test', { method: 'POST', body: JSON.stringify({ locationId: branch.id, kind, message: text, phone: test }) });
+      localStorage.setItem(TEST_PHONE, test.trim()); setTested({ bad: false, text: `Test sent to ${r.to}.` });
+    } catch (e) { setTested({ bad: true, text: failText(e) }); } finally { setBusy(false); }
+  };
   const send = async () => {
     if (!who) return;
     setBusy(true); setSaid(null);
     try {
-      const r = await apiRequest<{ students: number; parents: number }>('/api/portal/followup-forms/send', { method: 'POST', body: JSON.stringify({ locationId: branch.id, group: key, kind, message: text, parents: who.parents }) });
+      const r = await apiRequest<{ students: number; parents: number }>('/api/portal/followup-forms/send', { method: 'POST', body: JSON.stringify({ locationId: branch.id, group: key, kind, message: text, parents: to.length, studentIds: off.size ? ids : null }) });
       setSaid({ bad: false, text: `Sending to ${plural(r.parents, 'parent')}. It takes about ${plural(Math.max(1, Math.ceil(r.parents * 4 / 60)), 'minute')}; you can close this page.` });
       await reload();
     } catch (e) { setSaid({ bad: true, text: failText(e) }); } finally { setBusy(false); setSure(false); }
@@ -96,7 +117,10 @@ function SendForm({ data, canSave, reload }: { data: FormsData; canSave: boolean
       </div>
       <label className="text-xs font-semibold text-slate-600 grid gap-1 mt-4">Who
         <select value={key} onChange={(e) => { setGroup(e.target.value); setSaid(null); }} className={`${INPUT} w-full`}>
-          {groups.map((g) => <option key={g.key} value={g.key}>{g.label}{g.ends ? `, ${g.ended ? 'finished' : 'until'} ${day(g.ends)}` : ''}</option>)}
+          {[['Group semesters', 'sem:'], ['Private packages', 'pack:']].map(([label, start]) => {
+            const some = groups.filter((g) => g.key.startsWith(start));
+            return some.length > 0 && <optgroup key={start} label={label}>{some.map((g) => <option key={g.key} value={g.key}>{g.label}{g.ends ? `, ${g.ended ? 'finished' : 'until'} ${day(g.ends)}` : ''}</option>)}</optgroup>;
+          })}
         </select>
       </label>
       <label className="text-xs font-semibold text-slate-600 grid gap-1 mt-4">WhatsApp message
@@ -104,18 +128,45 @@ function SendForm({ data, canSave, reload }: { data: FormsData; canSave: boolean
       </label>
       <p className="text-xs text-slate-600 mt-1">[child] becomes the first name. [link] becomes the private link. Both are filled in for each parent.</p>
       {!okText && <p className="text-sm text-red-700 mt-2">The message must contain [link], so the parent can open the form.</p>}
+      <div className="mt-4 rounded-lg bg-slate-50 border border-slate-200 p-3" data-testid="try">
+        <div className="flex flex-wrap items-center justify-between gap-2"><b className="text-sm text-slate-800">Try it on yourself first</b><Link to={`/f/preview-${kind}`} {...NEW_TAB} className="text-sm font-semibold text-pswm hover:underline">See the form</Link></div>
+        <form className="flex flex-wrap items-center gap-2 mt-2" onSubmit={(e) => { e.preventDefault(); void sendTest(); }}>
+          <input type="tel" aria-label="Your WhatsApp number" placeholder="Your number, like 03 123456" value={test} onChange={(e) => { setTest(e.target.value); setTested(null); }} className={`${INPUT} !py-1.5 w-60 max-w-full`} />
+          <button type="submit" className={`${BTN} !py-1.5`} disabled={busy || !canSave || !data.canSend || !okText || !test.trim()}>Send me a test</button>
+        </form>
+        <p role={tested?.bad ? 'alert' : 'status'} className={`text-xs mt-1.5 ${tested ? (tested.bad ? 'text-red-700' : 'text-emerald-800') : 'text-slate-600'}`}>{tested?.text ?? 'An example with an invented child. Nothing is saved.'}</p>
+      </div>
       <p className="text-sm text-slate-700 mt-4" data-testid="audience">
         {!data.ready ? '' : !who ? 'Counting the parents' : who.parents === 0 ? `Nobody to send to${left ? `: ${left}` : ''}.`
-          : `${plural(who.send, 'student')}, ${plural(who.parents, 'parent')}. Brothers and sisters come in one message, with one link each.${left ? ` Not included: ${left}.` : ''}`}
+          : `${plural(ids.length, 'student')}, ${plural(to.length, 'parent')}${off.size ? ` of ${who.parents}` : ''}. Brothers and sisters come in one message, with one link each.${left ? ` Not included: ${left}.` : ''}`}
       </p>
+      {who && who.parents > 0 && (
+        <div className="mt-2">
+          <button type="button" aria-expanded={pick} className="text-sm font-semibold text-pswm hover:underline cursor-pointer" onClick={() => setPick((v) => !v)}>{pick ? 'Hide the list' : 'See or choose the parents'}</button>
+          {pick && (
+            <div className="mt-2 rounded-lg border border-slate-200" data-testid="pick">
+              <div className="flex flex-wrap items-center gap-2 p-2 border-b border-slate-200">
+                <input type="search" aria-label="Find a student" placeholder="Find a student" value={find} onChange={(e) => setFind(e.target.value)} className={`${INPUT} !py-1.5 flex-1 min-w-40`} />
+                <button type="button" className={`${BTN} !py-1.5`} onClick={() => { setOff(new Set()); setSure(false); }}>Select all</button>
+                <button type="button" className={`${BTN} !py-1.5`} onClick={() => { setOff(new Set(parents.map((p) => p.phone))); setSure(false); }}>Select none</button>
+              </div>
+              <ul className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                {parents.filter((p) => `${p.names.join(' ')} ${p.phone}`.toLowerCase().includes(find.trim().toLowerCase())).map((p) => (
+                  <li key={p.phone}><label className="flex items-center gap-3 px-3 py-2 text-sm cursor-pointer hover:bg-slate-50"><input type="checkbox" checked={!off.has(p.phone)} onChange={() => { setOff((o) => { const s = new Set(o); if (!s.delete(p.phone)) s.add(p.phone); return s; }); setSure(false); }} className="size-4 accent-pswm" /><span className="flex-1 text-slate-800">{and(p.names)}</span><span className="text-xs text-slate-600 tabular-nums">{p.phone}</span></label></li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
       {canSave && who && who.parents > 0 && (
-        sure ? (
+        sure && to.length > 0 ? (
           <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 flex flex-wrap items-center gap-3">
-            <b className="text-sm text-amber-900 flex-1 min-w-52">Send WhatsApp messages to {plural(who.parents, 'parent')} of {branch.name} now?</b>
+            <b className="text-sm text-amber-900 flex-1 min-w-52">Send WhatsApp messages to {plural(to.length, 'parent')} of {branch.name} now?</b>
             <button type="button" className={`${PRIMARY} !py-1.5`} disabled={busy} onClick={send}>{busy && <Loader2 className="size-4 animate-spin" />}Yes, send</button>
             <button type="button" className={`${BTN} !py-1.5`} disabled={busy} onClick={() => setSure(false)}>Cancel</button>
           </div>
-        ) : <button type="button" className={`${PRIMARY} mt-3`} disabled={!data.canSend || !okText} onClick={() => { setSure(true); setSaid(null); }}>Send to {plural(who.parents, 'parent')}</button>
+        ) : <button type="button" className={`${PRIMARY} mt-3`} disabled={!data.canSend || !okText || to.length === 0} onClick={() => { setSure(true); setSaid(null); }}>Send to {plural(to.length, 'parent')}</button>
       )}
       {data.ready && !data.canSend && <p className="text-sm text-orange-800 mt-2">WhatsApp sending is not set up on this server.</p>}
       {said && <p role={said.bad ? 'alert' : 'status'} className={`text-sm mt-3 ${said.bad ? 'text-red-700' : 'text-emerald-800'}`}>{said.text}</p>}
@@ -131,6 +182,7 @@ const AUTO: { key: keyof FormsData['auto']; label: string; text: string }[] = [
 
 export function FormsTab({ data, canSave, reload }: { data: FormsData; canSave: boolean; reload: () => Promise<void> }) {
   const [error, setError] = useState('');
+  const [shown, setShown] = useState('');
   const branch = useBranch();
   const boss = canSave && isSuperUser(getStoredUser());
   const waiting = data.sent.some((b) => b.waiting > 0);
@@ -165,14 +217,17 @@ export function FormsTab({ data, canSave, reload }: { data: FormsData; canSave: 
               <table className="w-full min-w-[640px] text-sm" data-testid="sent">
                 <thead><tr className="border-b border-slate-200"><th className={TH}>Sent</th><th className={`${TH} text-right`}>Parents</th><th className={`${TH} text-right`}>Answered</th><th className={`${TH} text-right`}>Coach</th><th className={`${TH} text-right`}>Progress</th><th className={`${TH} text-right`}>Recommend</th></tr></thead>
                 <tbody className="tabular-nums">{data.sent.map((b) => (
-                  <tr key={b.batch} className="border-b border-slate-100 last:border-0 align-top">
-                    <td className="px-4 py-3"><b className="text-slate-800">{FORM[b.kind].label}</b>, {b.label}<span className="block text-xs text-slate-600">{[day(b.at), b.by].filter(Boolean).join(', ')}</span>
+                  <Fragment key={b.batch}>
+                  <tr className="border-b border-slate-100 last:border-0 align-top">
+                    <td className="px-4 py-3"><button type="button" aria-expanded={shown === b.batch} onClick={() => setShown((s) => (s === b.batch ? '' : b.batch))} className="text-left font-semibold text-pswm hover:underline cursor-pointer">{FORM[b.kind].label}, {b.label}<ChevronDown className={`inline size-4 ml-1 transition-transform ${shown === b.batch ? 'rotate-180' : ''}`} /></button><span className="block text-xs text-slate-600">{[day(b.at), b.by].filter(Boolean).join(', ')}</span>
                       {b.waiting > 0 && <span className="block text-xs font-semibold text-pswm">{plural(b.waiting, 'message')} still to send</span>}
                       {b.failed > 0 && <span className="flex flex-wrap items-center gap-2 text-xs text-orange-800 mt-1"><span title={b.error ?? ''}>{plural(b.failed, 'message')} not sent</span>{canSave && <button type="button" className="inline-flex items-center gap-1 font-semibold text-pswm hover:underline cursor-pointer" onClick={() => act(`/retry/${b.batch}`, 'POST')}><RotateCcw className="size-3" />Send again</button>}</span>}
                     </td>
                     <td className="px-4 py-3 text-right">{b.parents}</td><td className="px-4 py-3 text-right">{b.answered} of {b.students}</td>
                     {[b.coach, b.progress, b.recommend].map((n, i) => <td key={i} className="px-4 py-3 text-right">{num(n)}</td>)}
                   </tr>
+                  {shown === b.batch && <tr className="border-b border-slate-100 bg-slate-50"><td colSpan={6} className="p-4"><FormAnswers batch={b} canSave={canSave && data.canSend} onChange={reload} /></td></tr>}
+                  </Fragment>
                 ))}</tbody>
               </table>
             </div>
