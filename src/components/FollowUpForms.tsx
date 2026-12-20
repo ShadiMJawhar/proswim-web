@@ -15,7 +15,9 @@ const FORM: Record<Kind, { label: string; text: string }> = {
   feedback: { label: 'Feedback', text: 'How was it? 3 ratings and a comment, under 1 minute.' },
   info: { label: 'Missing information', text: 'Emergency contact, medical notes, brothers and sisters. About 2 minutes.' },
 };
-interface Audience { students: number; send: number; parents: number; already: number; noPhone: number; noMessages: number; list: { id: number; name: string; phone: string }[] }
+interface Audience { students: number; send: number; parents: number; already: number; noPhone: number; noMessages: number; list: { id: number; name: string; phone: string }[]; left?: { id: number; name: string; why: string }[] }
+// Who does not get it. The first ones need something from the office, so they come first.
+const WHY: [string, string][] = [['phone', 'No WhatsApp number'], ['birth', 'No date of birth, so the parent cannot open the form'], ['messages', 'Asked for no messages'], ['form', 'Already has the form'], ['given', 'Already gave feedback'], ['complete', 'Nothing is missing']];
 const TEST_PHONE = 'portalFormTestPhone';
 
 /** One answered form: what the parent wrote, what is saved now, approve or not. */
@@ -60,6 +62,7 @@ function SendForm({ data, canSave, reload }: { data: FormsData; canSave: boolean
   const [said, setSaid] = useState<{ bad: boolean; text: string } | null>(null);
   const [off, setOff] = useState<Set<string>>(new Set());   // parents (phones) taken out by hand
   const [pick, setPick] = useState(false);
+  const [skipped, setSkipped] = useState(false);
   const [find, setFind] = useState('');
   const [test, setTest] = useState(() => localStorage.getItem(TEST_PHONE) ?? '');
   const [tested, setTested] = useState<{ bad: boolean; text: string } | null>(null);
@@ -155,6 +158,21 @@ function SendForm({ data, canSave, reload }: { data: FormsData; canSave: boolean
                   <li key={p.phone}><label className="flex items-center gap-3 px-3 py-2 text-sm cursor-pointer hover:bg-slate-50"><input type="checkbox" checked={!off.has(p.phone)} onChange={() => { setOff((o) => { const s = new Set(o); if (!s.delete(p.phone)) s.add(p.phone); return s; }); setSure(false); }} className="size-4 accent-pswm" /><span className="flex-1 text-slate-800">{and(p.names)}</span><span className="text-xs text-slate-600 tabular-nums">{p.phone}</span></label></li>
                 ))}
               </ul>
+            </div>
+          )}
+        </div>
+      )}
+      {who && (who.left?.length ?? 0) > 0 && (
+        <div className="mt-2">
+          <button type="button" aria-expanded={skipped} className="text-sm font-semibold text-pswm hover:underline cursor-pointer" onClick={() => setSkipped((v) => !v)}>{skipped ? 'Hide who does not get it' : `See who does not get it (${plural(who.left!.length, 'student')})`}</button>
+          {skipped && (
+            <div className="mt-2 rounded-lg border border-slate-200 max-h-72 overflow-y-auto" data-testid="left">
+              {WHY.map(([why, label]) => [label, who.left!.filter((s) => s.why === why)] as const).filter(([, some]) => some.length > 0).map(([label, some]) => (
+                <div key={label}>
+                  <p className="sticky top-0 bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700">{label}: {some.length}</p>
+                  <ul className="divide-y divide-slate-100">{some.map((s, i) => <li key={`${s.id}-${i}`} className="px-3 py-2 text-sm"><Link to={`/students/${s.id}`} {...NEW_TAB} className="font-semibold text-pswm hover:underline">{s.name || 'Unknown student'}</Link></li>)}</ul>
+                </div>
+              ))}
             </div>
           )}
         </div>
