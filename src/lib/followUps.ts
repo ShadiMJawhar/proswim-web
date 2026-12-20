@@ -24,12 +24,15 @@ export const failText = (e: unknown) => (e instanceof Error ? e.message : 'Somet
 
 // ── Forms to parents ─────────────────────────────────────────────────────────
 export type Kind = 'feedback' | 'info';
+/** Group semesters and private packages have their own tab of forms. */
+export type Side = 'Group' | 'Private';
+export const onSide = (side: Side) => (x: { type?: Side }) => (x.type ?? 'Group') === side;
 export interface Answer {
-  id: number; studentId: number; name: string; at: string; contactName: string; contactPhone: string; medicalNone: boolean; medical: string | null;
+  type?: Side; id: number; studentId: number; name: string; at: string; contactName: string; contactPhone: string; medicalNone: boolean; medical: string | null;
   siblings: string | null; back: 'same' | 'other' | 'no' | null; backNote: string | null; oldName: string | null; oldPhone: string | null; oldMedical: string | null;
 }
 export interface Batch {
-  batch: string; label: string; kind: Kind; at: string; by: string; students: number; parents: number; answered: number; waiting: number; failed: number; error: string | null;
+  type?: Side; batch: string; label: string; kind: Kind; at: string; by: string; students: number; parents: number; answered: number; waiting: number; failed: number; error: string | null;
   coach: number | null; progress: number | null; recommend: number | null;
 }
 export interface FormsData {

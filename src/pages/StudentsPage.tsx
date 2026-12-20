@@ -2,10 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Search, Loader2, AlertCircle, ChevronLeft, ChevronRight,
-  ArrowUpDown, ArrowUp, ArrowDown, Download, Send, ExternalLink, Pencil, Plus, ListChecks,
+  ArrowUpDown, ArrowUp, ArrowDown, Download, MessageCircle, Send, ExternalLink, Pencil, Plus, ListChecks,
 } from 'lucide-react';
 import { apiRequest, getStoredUser } from '../api/portalApi';
 import { useUrlState } from '../lib/urlState';
+import { NEW_TAB } from '../lib/history';
 import { fmtDate as toDMY } from '../lib/dates';
 import { PageHero } from '../components/PageHero';
 import { ColumnPicker } from '../components/ColumnPicker';
@@ -428,6 +429,18 @@ export function StudentsPage() {
                             ? <Loader2 className="size-4 animate-spin" />
                             : <Send className="size-4" />}
                         </button>
+                        {/* Parents' chats: SiteMaster only (user, 2026-12-19); the API refuses everybody else. */}
+                        {userType === 'sitemaster' && !s.studentDeleted && (s.phoneNumber1 ?? '').replace(/\D/g, '').length >= 8 && (
+                          <Link
+                            to={`/follow-ups/chat/${s.studentId}`}
+                            {...NEW_TAB}
+                            title="WhatsApp chat with the parent"
+                            aria-label={`WhatsApp chat about ${s.studentFullName || `#${s.studentId}`}`}
+                            className="text-emerald-600 hover:text-emerald-800"
+                          >
+                            <MessageCircle className="size-4" />
+                          </Link>
+                        )}
                         {!isGuest && (
                           <Link
                             to={`/students/${s.studentId}/checklist`}

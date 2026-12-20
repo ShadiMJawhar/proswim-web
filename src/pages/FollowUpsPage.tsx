@@ -15,7 +15,7 @@ import { useAccess } from '../components/AccessProvider';
 import { ChatWindow } from '../components/FollowUpChat';
 import { FormsTab, ReviewCard } from '../components/FollowUpForms';
 import { PageHero } from '../components/PageHero';
-import { BTN, BranchContext, FIRST_BRANCH, INPUT, PANEL, PRIMARY, TH, addDays, and, day, failText, plural, useBranch, type Branch, type FormsData } from '../lib/followUps';
+import { BTN, BranchContext, FIRST_BRANCH, INPUT, PANEL, PRIMARY, TH, addDays, and, day, failText, onSide, plural, useBranch, type Branch, type FormsData, type Side } from '../lib/followUps';
 import { useChat } from '../lib/followUpChat';
 import { NEW_TAB } from '../lib/history';
 import { waDigits } from '../lib/phone';
@@ -430,6 +430,7 @@ export function FollowUpsPage() {
   return <Centre key={loc} loc={loc} branches={branches} setBranches={setBranches} onBranch={setLoc} />;
 }
 
+const FORMS_TAB: Record<Side, string> = { Group: 'forms', Private: 'private-forms' };
 function Centre({ loc, branches, setBranches, onBranch }: { loc: number; branches: Branch[]; setBranches: (b: Branch[]) => void; onBranch: (id: number) => void }) {
   const [tab, setTab] = useUrlParam('tab', 'today');
   const [data, setData] = useState<ListData | null>(null);
@@ -466,7 +467,8 @@ function Centre({ loc, branches, setBranches, onBranch }: { loc: number; branche
   };
 
   const branch = branches.find((b) => b.id === loc) ?? (loc === FIRST_BRANCH.id ? FIRST_BRANCH : { id: loc, name: '' });
-  const tabs: [string, string, number | null][] = [['today', 'Today', null], ['waiting', 'Promises and call backs', data?.waiting.length ?? null], ['forms', 'Forms', forms?.review.length ?? null], ['results', 'Results', null], ['rules', 'Reasons and daily list', null]];
+  const side = tab === FORMS_TAB.Group ? 'Group' : tab === FORMS_TAB.Private ? 'Private' : null;
+  const tabs: [string, string, number | null][] = [['today', 'Today', null], ['waiting', 'Promises and call backs', data?.waiting.length ?? null], ...(['Group', 'Private'] as const).map((s): [string, string, number | null] => [FORMS_TAB[s], `${s} forms`, forms?.review.filter(onSide(s)).length ?? null]), ['results', 'Results', null], ['rules', 'Reasons and daily list', null]];
   return (
     <BranchContext.Provider value={branch}>
     <div className="p-4 md:p-8">
@@ -483,7 +485,7 @@ function Centre({ loc, branches, setBranches, onBranch }: { loc: number; branche
       {error && <div role="alert" className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 text-red-800 text-sm px-4 py-3 mb-4"><AlertCircle className="size-4 shrink-0" />{error}</div>}
       {data && !data.ready && <div className="rounded-xl border border-amber-200 bg-amber-50 text-amber-900 text-sm px-4 py-3 mb-4">The list is live, but answers cannot be saved yet: the follow-up tables are not in the database.</div>}
       {!data && !error && <p className="flex items-center gap-2 text-sm text-slate-600 py-10"><Loader2 className="size-4 animate-spin" />Reading sessions, packages and payments</p>}
-      {data && (tab === 'waiting' ? <Waiting data={data} canSave={canSave} reload={load} /> : tab === 'forms' ? (forms && <FormsTab data={forms} canSave={canSave && forms.ready} reload={loadForms} />) : tab === 'results' ? <Results /> : tab === 'rules' ? <Rules data={data} reload={load} /> : <Today data={data} canSave={canSave} forms={forms} reloadForms={loadForms} onSaved={saved} />)}
+      {data && (tab === 'waiting' ? <Waiting data={data} canSave={canSave} reload={load} /> : side ? (forms && <FormsTab key={side} side={side} data={forms} canSave={canSave && forms.ready} reload={loadForms} />) : tab === 'results' ? <Results /> : tab === 'rules' ? <Rules data={data} reload={load} /> : <Today data={data} canSave={canSave} forms={forms} reloadForms={loadForms} onSaved={saved} />)}
       {toast && <div role="status" className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-4 rounded-lg bg-pswm-navy text-white text-sm px-4 py-3 max-w-[92vw]"><span>{toast.text}</span><button type="button" className="font-bold underline cursor-pointer" onClick={undo}>Undo</button></div>}
     </div>
     </BranchContext.Provider>

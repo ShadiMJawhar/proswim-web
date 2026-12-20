@@ -5,11 +5,26 @@ import { apiRequest, getStoredUser } from '../api/portalApi';
 import { FIRST_BRANCH, failText, useBranch } from './followUps';
 
 interface Msg { id: string; me: boolean; kind: string; text: string; quote: string | null; at: number }
-interface ChatData { canChat: boolean; why?: string; to?: string; more?: boolean; messages?: Msg[] }
+interface ChatData { canChat: boolean; why?: string; first?: string; last?: string; to?: string; more?: boolean; messages?: Msg[] }
 export interface Pending { text: string; at: number }
 export interface Chat {
-  state: 'off' | 'loading' | 'on' | 'failed'; data: ChatData | null; pending: Pending[]; busy: boolean; error: string;
+  id: number; state: 'off' | 'loading' | 'on' | 'failed'; data: ChatData | null; pending: Pending[]; busy: boolean; error: string;
   reload: () => void; older: () => void; send: (text: string) => Promise<boolean>;
+}
+
+const DRAFT = 'portalChatDraft:';
+/** The message on the Follow-ups page goes along when the chat is opened on its own page. */
+export const keepDraft = (id: number, text: string) => localStorage.setItem(DRAFT + id, text);
+export const takeDraft = (id: number) => localStorage.getItem(DRAFT + id) ?? '';
+export const dropDraft = (id: number) => localStorage.removeItem(DRAFT + id);
+
+// The same chat can be open on two pages: a message sent on one is cleared from the box of the other, so it is not sent twice.
+const SENT = 'portal-chat-sent';
+function tellSent(id: number, text: string) { const c = new BroadcastChannel(SENT); c.postMessage({ id, text }); c.close(); }
+export function onSentElsewhere(id: number, done: (text: string) => void) {
+  const c = new BroadcastChannel(SENT);
+  c.onmessage = (e: MessageEvent<{ id: number; text: string }>) => { if (e.data.id === id) done(e.data.text); };
+  return () => c.close();
 }
 
 const EVERY = 20_000;
@@ -57,12 +72,13 @@ export function useChat(studentId: number): Chat {
     setBusy(true); setError('');
     try {
       await apiRequest(`/api/portal/followup-chat/${studentId}`, { method: 'POST', body: JSON.stringify({ locationId: branch.id, to: data?.to, text: t }) });
+      tellSent(studentId, t);
       setPending((l) => [...l, { text: t, at: Math.floor(Date.now() / 1000) }]);
       return true;
     } catch (e) { setError(failText(e)); void load(); return false; } finally { setBusy(false); }
   };
   return {
-    state: !allowed || (data && !data.canChat) ? 'off' : data ? 'on' : failed ? 'failed' : branch.id === FIRST_BRANCH.id ? 'loading' : 'off', data, pending, busy, error: error || (data && failed ? 'The chat could not be updated. It tries again by itself.' : ''),
+    id: studentId, state: !allowed || (data && !data.canChat) ? 'off' : data ? 'on' : failed ? 'failed' : branch.id === FIRST_BRANCH.id ? 'loading' : 'off', data, pending, busy, error: error || (data && failed ? 'The chat could not be updated. It tries again by itself.' : ''),
     reload: () => { setFailed(false); void load(); }, older: () => setLimit((n) => (n < 200 ? 200 : 1000)), send,
   };
 }

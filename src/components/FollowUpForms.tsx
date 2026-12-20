@@ -9,7 +9,7 @@ import { ChevronDown, Loader2, RotateCcw } from 'lucide-react';
 import { apiRequest, getStoredUser, isSuperUser } from '../api/portalApi';
 import { FormAnswers } from './FormAnswers';
 import { NEW_TAB } from '../lib/history';
-import { BACK, BTN, INPUT, PANEL, PRIMARY, TH, and, day, failText, plural, useBranch, type Answer, type FormsData, type Kind } from '../lib/followUps';
+import { BACK, BTN, INPUT, PANEL, PRIMARY, TH, and, day, failText, plural, onSide, useBranch, type Answer, type FormsData, type Kind, type Side } from '../lib/followUps';
 
 const FORM: Record<Kind, { label: string; text: string }> = {
   feedback: { label: 'Feedback', text: 'How was it? 3 ratings and a comment, under 1 minute.' },
@@ -51,7 +51,7 @@ export function ReviewCard({ a, canSave, onDone }: { a: Answer; canSave: boolean
   );
 }
 
-function SendForm({ data, canSave, reload }: { data: FormsData; canSave: boolean; reload: () => Promise<void> }) {
+function SendForm({ side, data, canSave, reload }: { side: Side; data: FormsData; canSave: boolean; reload: () => Promise<void> }) {
   const branch = useBranch();
   const [kind, setKind] = useState<Kind>('feedback');
   const [group, setGroup] = useState('');
@@ -67,7 +67,7 @@ function SendForm({ data, canSave, reload }: { data: FormsData; canSave: boolean
   const [test, setTest] = useState(() => localStorage.getItem(TEST_PHONE) ?? '');
   const [tested, setTested] = useState<{ bad: boolean; text: string } | null>(null);
 
-  const groups = data.groups.filter((g) => kind === 'info' || g.ended);
+  const groups = data.groups.filter((g) => g.key.startsWith(side === 'Private' ? 'pack:' : 'sem:') && (kind === 'info' || g.ended));
   const chosen = groups.find((g) => g.key === group) ?? groups[0];
   const key = chosen?.key ?? '';
   const text = msg[kind] ?? data.text[kind];
@@ -110,7 +110,7 @@ function SendForm({ data, canSave, reload }: { data: FormsData; canSave: boolean
 
   return (
     <div className={`${PANEL} p-5`} data-testid="send-form">
-      <h2 className="text-sm font-bold text-slate-800">Send a form to a group</h2>
+      <h2 className="text-sm font-bold text-slate-800">{side === 'Private' ? 'Send a form to private students' : 'Send a form to a semester'}</h2>
       <div className="grid sm:grid-cols-2 gap-2 mt-3" role="radiogroup" aria-label="Form">
         {(Object.keys(FORM) as Kind[]).map((k) => (
           <button key={k} type="button" role="radio" aria-checked={kind === k} onClick={() => { setKind(k); setSaid(null); }} className={`text-left rounded-lg border px-3.5 py-2.5 text-sm cursor-pointer focus-visible:outline-2 focus-visible:outline-pswm ${kind === k ? 'border-pswm bg-pswm-tint' : 'border-slate-300 hover:bg-slate-50'}`}>
@@ -120,10 +120,8 @@ function SendForm({ data, canSave, reload }: { data: FormsData; canSave: boolean
       </div>
       <label className="text-xs font-semibold text-slate-600 grid gap-1 mt-4">Who
         <select value={key} onChange={(e) => { setGroup(e.target.value); setSaid(null); }} className={`${INPUT} w-full`}>
-          {[['Group semesters', 'sem:'], ['Private packages', 'pack:']].map(([label, start]) => {
-            const some = groups.filter((g) => g.key.startsWith(start));
-            return some.length > 0 && <optgroup key={start} label={label}>{some.map((g) => <option key={g.key} value={g.key}>{g.label}{g.ends ? `, ${g.ended ? 'finished' : 'until'} ${day(g.ends)}` : ''}</option>)}</optgroup>;
-          })}
+          {groups.length === 0 && <option value="">{kind === 'feedback' ? 'No semester finished in the last 60 days' : 'No semester now'}</option>}
+          {groups.map((g) => <option key={g.key} value={g.key}>{g.label}{g.ends ? `, ${g.ended ? 'finished' : 'until'} ${day(g.ends)}` : ''}</option>)}
         </select>
       </label>
       <label className="text-xs font-semibold text-slate-600 grid gap-1 mt-4">WhatsApp message
@@ -140,7 +138,7 @@ function SendForm({ data, canSave, reload }: { data: FormsData; canSave: boolean
         <p role={tested?.bad ? 'alert' : 'status'} className={`text-xs mt-1.5 ${tested ? (tested.bad ? 'text-red-700' : 'text-emerald-800') : 'text-slate-600'}`}>{tested?.text ?? 'An example with an invented child. Nothing is saved.'}</p>
       </div>
       <p className="text-sm text-slate-700 mt-4" data-testid="audience">
-        {!data.ready ? '' : !who ? 'Counting the parents' : who.parents === 0 ? `Nobody to send to${left ? `: ${left}` : ''}.`
+        {!data.ready || !key ? '' : !who ? 'Counting the parents' : who.parents === 0 ? `Nobody to send to${left ? `: ${left}` : ''}.`
           : `${plural(ids.length, 'student')}, ${plural(to.length, 'parent')}${off.size ? ` of ${who.parents}` : ''}. Brothers and sisters come in one message, with one link each.${left ? ` Not included: ${left}.` : ''}`}
       </p>
       {who && who.parents > 0 && (
@@ -192,17 +190,18 @@ function SendForm({ data, canSave, reload }: { data: FormsData; canSave: boolean
   );
 }
 
-const AUTO: { key: keyof FormsData['auto']; label: string; text: string }[] = [
-  { key: 'package', label: 'When a private package is finished', text: 'Feedback, the day after the last session was used.' },
-  { key: 'semester', label: 'When a semester ends', text: 'Feedback, the day after the last day, to students who did not stop.' },
-  { key: 'reminder', label: 'One reminder after 3 days', text: 'Only to parents who did not answer. Never more than one.' },
+const AUTO: { key: keyof FormsData['auto']; side?: Side; label: string; text: string }[] = [
+  { key: 'package', side: 'Private', label: 'When a private package is finished', text: 'Feedback, the day after the last session was used.' },
+  { key: 'semester', side: 'Group', label: 'When a semester ends', text: 'Feedback, the day after the last day, to students who did not stop.' },
+  { key: 'reminder', label: 'One reminder after 3 days', text: 'Only to parents who did not answer, for group and private. Never more than one.' },
 ];
 
-export function FormsTab({ data, canSave, reload }: { data: FormsData; canSave: boolean; reload: () => Promise<void> }) {
+export function FormsTab({ side, data, canSave, reload }: { side: Side; data: FormsData; canSave: boolean; reload: () => Promise<void> }) {
   const [error, setError] = useState('');
   const [shown, setShown] = useState('');
   const branch = useBranch();
   const boss = canSave && isSuperUser(getStoredUser());
+  const sent = data.sent.filter(onSide(side)), review = data.review.filter(onSide(side));
   const waiting = data.sent.some((b) => b.waiting > 0);
   // While messages go out, show the progress.
   useEffect(() => {
@@ -220,21 +219,21 @@ export function FormsTab({ data, canSave, reload }: { data: FormsData; canSave: 
   return (
     <div className="space-y-4">
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
-      {data.review.length > 0 && (
+      {review.length > 0 && (
         <section className={`${PANEL} p-5`}>
-          <h2 className="text-sm font-bold text-slate-800">{plural(data.review.length, 'answer')} to approve</h2>
+          <h2 className="text-sm font-bold text-slate-800">{plural(review.length, 'answer')} to approve</h2>
           <p className="text-sm text-slate-600 mt-0.5 mb-3">Nothing is saved on the student page before you approve it.</p>
-          <div className="grid lg:grid-cols-2 gap-3">{data.review.map((a) => <ReviewCard key={a.id} a={a} canSave={canSave} onDone={() => void reload()} />)}</div>
+          <div className="grid lg:grid-cols-2 gap-3">{review.map((a) => <ReviewCard key={a.id} a={a} canSave={canSave} onDone={() => void reload()} />)}</div>
         </section>
       )}
       <div className="grid grid-cols-[minmax(0,1fr)] xl:grid-cols-[minmax(0,1fr)_360px] gap-4 items-start">
         <div className="space-y-4 min-w-0">
-          <SendForm data={data} canSave={canSave} reload={reload} />
-          {data.sent.length > 0 && (
+          <SendForm side={side} data={data} canSave={canSave} reload={reload} />
+          {sent.length > 0 && (
             <div className={`${PANEL} overflow-x-auto`}>
               <table className="w-full min-w-[640px] text-sm" data-testid="sent">
                 <thead><tr className="border-b border-slate-200"><th className={TH}>Sent</th><th className={`${TH} text-right`}>Parents</th><th className={`${TH} text-right`}>Answered</th><th className={`${TH} text-right`}>Coach</th><th className={`${TH} text-right`}>Progress</th><th className={`${TH} text-right`}>Recommend</th></tr></thead>
-                <tbody className="tabular-nums">{data.sent.map((b) => (
+                <tbody className="tabular-nums">{sent.map((b) => (
                   <Fragment key={b.batch}>
                   <tr className="border-b border-slate-100 last:border-0 align-top">
                     <td className="px-4 py-3"><button type="button" aria-expanded={shown === b.batch} onClick={() => setShown((s) => (s === b.batch ? '' : b.batch))} className="text-left font-semibold text-pswm hover:underline cursor-pointer">{FORM[b.kind].label}, {b.label}<ChevronDown className={`inline size-4 ml-1 transition-transform ${shown === b.batch ? 'rotate-180' : ''}`} /></button><span className="block text-xs text-slate-600">{[day(b.at), b.by].filter(Boolean).join(', ')}</span>
@@ -254,7 +253,7 @@ export function FormsTab({ data, canSave, reload }: { data: FormsData; canSave: 
         <div className="space-y-4">
           <div className={`${PANEL} p-5`} data-testid="auto">
             <h2 className="text-sm font-bold text-slate-800">Send automatically</h2>
-            <div className="divide-y divide-slate-100">{AUTO.map((a) => (
+            <div className="divide-y divide-slate-100">{AUTO.filter((a) => !a.side || a.side === side).map((a) => (
               <div key={a.key} className="grid grid-cols-[40px_1fr] gap-3 py-3">
                 <button type="button" role="switch" aria-checked={data.auto[a.key]} aria-label={a.label} disabled={!boss} onClick={() => act('/auto', 'PUT', { locationId: branch.id, ...data.auto, [a.key]: !data.auto[a.key] })}
                   className={`mt-0.5 h-[22px] w-10 rounded-full p-[3px] cursor-pointer disabled:cursor-default disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pswm ${data.auto[a.key] ? 'bg-pswm' : 'bg-slate-400'}`}><span className={`block size-4 rounded-full bg-white transition-transform ${data.auto[a.key] ? 'translate-x-[18px]' : ''}`} /></button>
