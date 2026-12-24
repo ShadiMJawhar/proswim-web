@@ -633,10 +633,17 @@ const timesheet: RecordFormConfig = {
 
 // ── Coach attendance (CoachsAttendancesIndividual.aspx) ──────────────────────
 
-const ABSENT_TIMES = ['', '0-15', '15-30', '30-45', '1', '2', '3', '4', 'Day', '2Day', '3Day', '1Month']
-  .map((v) => ({ value: v, label: v === '' ? 'On Time' : v }));
-const DEDUCTS = ['', '1Hr', '2Hrs', '3Hrs', '4Hrs', '1Day', '2Day', '3Day', '1Month']
-  .map((v) => ({ value: v, label: v === '' ? 'No Deduction' : v }));
+// The values are the texts the old page stores (its dropdowns save the shown
+// text, e.g. "1 Hr", not the "1Hr" attribute). The payroll recalculation reads
+// the deduction as "<n> hr(s)" / "<n> day(s)" / "<n> month(s)" with the space
+// and matches the reason "By Proswim" exactly: "1Hr" made creating the
+// December 2026 sheet fail.
+const MANY_DAYS = Array.from({ length: 25 }, (_, i) => `${i + 2} Days`);
+const opts = (vs: string[]) => vs.map((v) => ({ value: v, label: v }));
+const ABSENT_TIMES = opts(['On Time', '0-15Mins', '15-30Mins', '30-45Mins', '1Hrs', '2Hrs', '3Hrs', '4Hrs',
+  'All Day', ...MANY_DAYS, '1 Month']);
+const DEDUCTS = opts(['No Deduction', '1 Hr', '2 Hrs', '3 Hrs', '4 Hrs', '1 Day', ...MANY_DAYS, '1 Month']);
+const DEDUCT_REASONS = opts(['No Reason', 'By Proswim', 'By Coach']);
 
 const coachAttendanceForm: RecordFormConfig = {
   title: 'Coach Attendance',
@@ -649,6 +656,9 @@ const coachAttendanceForm: RecordFormConfig = {
   createDefaults: {
     Coaches_Attendance_ReasonID: 2,
     Coaches_Attendance_Absent: true,
+    Coaches_Attendance_AbsentTime: 'On Time',
+    Coaches_Attendance_AbsentDeduct: 'No Deduction',
+    Coaches_Attendance_AbsentDeductReason: 'No Reason',
   },
   sections: [
     {
@@ -662,9 +672,7 @@ const coachAttendanceForm: RecordFormConfig = {
         { key: 'Coaches_Attendance_EarlyLeave', label: 'Early Leave', type: 'checkbox' },
         { key: 'Coaches_Attendance_AbsentTime', label: 'Time Missed', type: 'select', options: ABSENT_TIMES },
         { key: 'Coaches_Attendance_AbsentDeduct', label: 'Deduction', type: 'select', options: DEDUCTS },
-        { key: 'Coaches_Attendance_AbsentDeductReason', label: 'Deduction Reason', type: 'select', options: [
-          { value: '', label: 'No Reason' }, { value: 'ByProswim', label: 'By ProSwim' }, { value: 'ByCoach', label: 'By Coach' },
-        ] },
+        { key: 'Coaches_Attendance_AbsentDeductReason', label: 'Deduction Reason', type: 'select', options: DEDUCT_REASONS },
         { key: 'Coaches_Attendance_Approved', label: 'Approved', type: 'checkbox' },
         { key: 'Coaches_Attendance_Approvedby', label: 'Approved By', type: 'text' },
         { key: 'Coaches_Attendance_ApprovedManager', label: 'Manager Approved (SiteMaster only)', type: 'checkbox' },
