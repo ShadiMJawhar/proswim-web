@@ -218,7 +218,7 @@ export function AddonFormPage() {
           </div>
           <div>
             <label className="block text-xs font-semibold text-slate-500 mb-1">Total Amount</label>
-            <input type="number" value={total} onChange={(e) => setTotal(Number(e.target.value))} className={inputCls} />
+            <input type="number" value={total === 0 ? '' : total} placeholder="0" onChange={(e) => setTotal(Number(e.target.value))} className={inputCls} />
           </div>
           <div>
             <label className="block text-xs font-semibold text-slate-500 mb-1">Currency</label>
@@ -226,6 +226,11 @@ export function AddonFormPage() {
               <option value="USD">USD</option>
               <option value="LBP">LBP</option>
             </select>
+          </div>
+          <div className="md:col-span-2">
+            <label htmlFor="addon-remarks" className="block text-xs font-semibold text-slate-500 mb-1">Remarks</label>
+            <textarea id="addon-remarks" value={remarks} onChange={(e) => setRemarks(e.target.value)} rows={2}
+              placeholder="Why this add-on, who agreed it…" className={`${inputCls} bg-white placeholder:text-slate-400`} />
           </div>
         </div>
 
@@ -272,9 +277,6 @@ export function AddonFormPage() {
           ))}
         </div>
       </div>
-
-      <textarea value={remarks} onChange={(e) => setRemarks(e.target.value)} rows={2}
-        placeholder="Remarks…" className={`${inputCls} mb-4`} />
 
       <div className="flex items-center gap-2">
         <button onClick={save} disabled={saving}
